@@ -7,8 +7,8 @@
 var TRShow3D = (function () {
   'use strict';
 
-  var INK = '#14284b', MUTE = '#c9d0db', GRID = '#e8ecf2', FLOOR = '#f8f9fb', LBL = '#4a5a75';
-  var FF = 'Inter,"Helvetica Neue",Helvetica,Arial,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif';
+  var INK = '#2b2823', MUTE = '#d8cdb6', GRID = '#e6dcc8', FLOOR = '#f4efe2', LBL = '#6a6153', PAPER = '#fbf8f1';
+  var FF = '"Source Han Sans SC","Noto Sans SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif';
   function font(px, bold) { return (bold ? 'bold ' : '') + px + 'px ' + FF; }
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
   function isNum(v) { return v !== null && v !== undefined && isFinite(v); }
@@ -54,7 +54,7 @@ var TRShow3D = (function () {
       canvas.height = Math.round(H * dpr);
       var ctx = canvas.getContext('2d');
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = PAPER; ctx.fillRect(0, 0, W, H);
       return ctx;
     }
 
@@ -149,7 +149,7 @@ var TRShow3D = (function () {
       if (dead) return;
       var ctx = prep();
       if (!data || data.n < 2) {
-        ctx.fillStyle = '#888'; ctx.font = font(13); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = LBL; ctx.font = font(13); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText('没有可以画的数据', W / 2, H / 2);
         return;
       }
@@ -216,7 +216,7 @@ var TRShow3D = (function () {
       }
 
       // 先铺一条白色底：让路线从一堆铅垂线里跳出来
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 6.5; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      ctx.strokeStyle = PAPER; ctx.lineWidth = 6.5; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
       ctx.beginPath();
       var halo = false;
       for (i = 0; i < data.n; i++) {
@@ -254,12 +254,12 @@ var TRShow3D = (function () {
       var s0 = project({ x: data.x[0], y: data.y[0], z: zk(data.z[0]) }, c);
       var s1 = project({ x: data.x[data.n - 1], y: data.y[data.n - 1], z: zk(data.z[data.n - 1]) }, c);
       if (s0) {
-        ctx.fillStyle = INK; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+        ctx.fillStyle = INK; ctx.strokeStyle = PAPER; ctx.lineWidth = 2;
         ctx.beginPath(); ctx.moveTo(s0.x, s0.y - 7); ctx.lineTo(s0.x + 6, s0.y + 4); ctx.lineTo(s0.x - 6, s0.y + 4);
         ctx.closePath(); ctx.fill(); ctx.stroke();
       }
       if (s1) {
-        ctx.fillStyle = INK; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+        ctx.fillStyle = INK; ctx.strokeStyle = PAPER; ctx.lineWidth = 2;
         ctx.fillRect(s1.x - 4.5, s1.y - 4.5, 9, 9);
         ctx.strokeRect(s1.x - 4.5, s1.y - 4.5, 9, 9);
       }
@@ -274,18 +274,18 @@ var TRShow3D = (function () {
         ctx.beginPath(); ctx.moveTo(top.x, top.y); ctx.lineTo(bot.x, bot.y); ctx.stroke();
         ctx.globalAlpha = 1;
         if (bot && project({ x: cp2.x, y: cp2.y, z: gz }, c)) {
-          ctx.fillStyle = 'rgba(20,40,75,0.15)';
+          ctx.fillStyle = 'rgba(43,40,35,0.15)';
           ctx.beginPath(); ctx.ellipse(bot.x, bot.y, 7, 3.5, 0, 0, 6.3); ctx.fill();
         }
         var col = colorAt(ci);
         ctx.strokeStyle = col; ctx.lineWidth = 1.4;
         ctx.beginPath(); ctx.arc(top.x, top.y, 11, 0, 6.3); ctx.stroke();
-        ctx.fillStyle = '#fff'; ctx.strokeStyle = col; ctx.lineWidth = 3.2;
+        ctx.fillStyle = PAPER; ctx.strokeStyle = col; ctx.lineWidth = 3.2;
         ctx.beginPath(); ctx.arc(top.x, top.y, 6, 0, 6.3); ctx.fill(); ctx.stroke();
       }
 
       // 右下角的提示
-      ctx.fillStyle = 'rgba(74,90,117,0.85)'; ctx.font = font(11); ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
+      ctx.fillStyle = 'rgba(106,97,83,0.9)'; ctx.font = font(11); ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
       ctx.fillText('拖动旋转 · 滚轮缩放 · Shift 或右键平移', W - 8, H - 6);
     }
 

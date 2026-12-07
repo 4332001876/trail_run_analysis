@@ -7,10 +7,12 @@
 var TRChart = (function () {
   'use strict';
 
-  var FONT_FAMILY = 'Inter,"Helvetica Neue",Helvetica,Arial,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif';
+  var FONT_FAMILY = '"Source Han Sans SC","Noto Sans SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif';
+  var NUM_FAMILY = 'Bahnschrift,"DIN Alternate","Avenir Next Condensed","Roboto Condensed","Arial Narrow",Arial,' + FONT_FAMILY;
 
-  var INK = '#14284b';   // 和页面描边同一个深蓝
-  function font(px, bold) { return (bold ? 'bold ' : '') + px + 'px ' + FONT_FAMILY; }
+  // 和页面同一套颜色：墨色的字和线、纸色的底（画布本身透明，透出页面的纸）、浅的格线
+  var INK = '#2b2823', SOFT = '#6a6153', GRID = '#e6dcc8', PAPER = '#fbf8f1';
+  function font(px, bold, num) { return (bold ? 'bold ' : '') + px + 'px ' + (num ? NUM_FAMILY : FONT_FAMILY); }
 
   function rgba(hex, a) {
     var h = hex.charAt(0) === '#' ? hex.substr(1) : hex;
@@ -82,8 +84,6 @@ var TRChart = (function () {
     var ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, W, H);
 
     var series = spec.series || [], i, k, s;
     var hasY2 = false, hasData = false;
@@ -110,20 +110,21 @@ var TRChart = (function () {
     }
     var legendH = items.length ? rows.length * 18 + 4 : 0;
 
-    var mt = 10 + (spec.title ? 22 : 0) + legendH;
+    var mt = 10 + (spec.title ? 24 : 0) + legendH;
     var ml = 56, mr = hasY2 ? 56 : 16, mb = spec.xLabel ? 44 : 28;
     var pw = W - ml - mr, ph = H - mt - mb;
 
     if (spec.title) {
-      ctx.fillStyle = INK; ctx.font = font(14, true); ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-      ctx.fillText(spec.title, W / 2, 8);
+      // 图的标题靠左，像报纸上的图注
+      ctx.fillStyle = INK; ctx.font = font(13.5, true); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText(spec.title, 0, 6);
     }
-    var ly = 10 + (spec.title ? 22 : 0);
+    var ly = 10 + (spec.title ? 24 : 0);
     ctx.font = font(12); ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
     for (k = 0; k < rows.length; k++) {
       var tw = 0;
       for (i = 0; i < rows[k].length; i++) tw += rows[k][i].w;
-      var lx = Math.max(12, (W - tw) / 2);
+      var lx = 0;
       for (i = 0; i < rows[k].length; i++) {
         var it = rows[k][i].s;
         ctx.strokeStyle = it.color; ctx.fillStyle = it.color; ctx.lineWidth = 3;
@@ -133,7 +134,7 @@ var TRChart = (function () {
           ctx.beginPath(); ctx.moveTo(lx, ly + 8); ctx.lineTo(lx + 18, ly + 8); ctx.stroke();
           if (ctx.setLineDash) ctx.setLineDash([]);
         }
-        ctx.fillStyle = INK;
+        ctx.fillStyle = SOFT;
         ctx.fillText(it.label, lx + 23, ly + 9);
         lx += rows[k][i].w;
       }
@@ -141,7 +142,7 @@ var TRChart = (function () {
     }
 
     if (!hasData || pw < 40 || ph < 40) {
-      ctx.fillStyle = '#888'; ctx.font = font(13); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = SOFT; ctx.font = font(13); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(spec.empty || '没有可显示的数据', W / 2, mt + Math.max(ph, 20) / 2);
       canvas._trc = null;
       return;
@@ -163,7 +164,7 @@ var TRChart = (function () {
     // 网格和刻度。spec.xTicks 可以直接指定横轴刻度的位置（分组柱状图用，免得窄屏上组名被跳过）
     var xt = spec.xTicks ? { vals: spec.xTicks, step: 1 } : makeTicks(xr[0], xr[1], Math.max(2, Math.floor(pw / 80)));
     var yt = makeTicks(yr[0], yr[1], Math.max(2, Math.floor(ph / 42)));
-    ctx.lineWidth = 1; ctx.strokeStyle = '#dfe3ea';
+    ctx.lineWidth = 1; ctx.strokeStyle = GRID;
     ctx.beginPath();
     for (i = 0; i < xt.vals.length; i++) { var gx = Math.round(sx(xt.vals[i])) + 0.5; ctx.moveTo(gx, mt); ctx.lineTo(gx, mt + ph); }
     for (i = 0; i < yt.vals.length; i++) { var gy = Math.round(sy(yt.vals[i])) + 0.5; ctx.moveTo(ml, gy); ctx.lineTo(ml + pw, gy); }
@@ -230,7 +231,7 @@ var TRChart = (function () {
           ctx.fillRect(px, Math.min(py, zero), Math.max(1, bwPx - 1), Math.abs(zero - py));
         }
         if (s.labels) {
-          ctx.fillStyle = '#333'; ctx.font = font(11); ctx.textAlign = 'center';
+          ctx.fillStyle = INK; ctx.font = font(11.5, false, true); ctx.textAlign = 'center';
           for (i = 0; i < n; i++) if (isNum(Y[i]) && s.labels[i]) {
             ctx.textBaseline = Y[i] < 0 ? 'top' : 'bottom';   // 朝下的柱子，数字写在柱子下面
             ctx.fillText(s.labels[i], sx(X[i] + (s.barOffset || 0)), sy(Y[i], ax) + (Y[i] < 0 ? 3 : -2));
@@ -257,9 +258,10 @@ var TRChart = (function () {
     ctx.restore();
 
     // 边框、刻度文字、轴标题
-    ctx.strokeStyle = INK; ctx.lineWidth = 2;
-    ctx.strokeRect(ml, mt, pw, ph);
-    ctx.fillStyle = INK; ctx.font = font(11);
+    // 不画四面的框：底下一道墨线当基线，左边一道细线，读数靠格线
+    ctx.fillStyle = INK; ctx.fillRect(ml, mt + ph, pw, 1.5);
+    ctx.fillStyle = SOFT; ctx.fillRect(ml, mt, 1, ph);
+    ctx.fillStyle = SOFT; ctx.font = font(11.5, false, true);
     ctx.textAlign = 'center'; ctx.textBaseline = 'top';
     for (i = 0; i < xt.vals.length; i++) {
       ctx.fillText(spec.xTickFmt ? spec.xTickFmt(xt.vals[i]) : fmtStep(xt.vals[i], xt.step), sx(xt.vals[i]), mt + ph + 5);
@@ -270,12 +272,12 @@ var TRChart = (function () {
     }
     if (hasY2) {
       var y2t = makeTicks(y2r[0], y2r[1], Math.max(2, Math.floor(ph / 42)));
-      ctx.textAlign = 'left'; ctx.fillStyle = spec.y2Color || '#888';
+      ctx.textAlign = 'left'; ctx.fillStyle = spec.y2Color || SOFT;
       for (i = 0; i < y2t.vals.length; i++) {
         ctx.fillText(spec.y2TickFmt ? spec.y2TickFmt(y2t.vals[i]) : fmtStep(y2t.vals[i], y2t.step), ml + pw + 6, sy(y2t.vals[i], 'y2'));
       }
     }
-    ctx.fillStyle = INK; ctx.font = font(12);
+    ctx.fillStyle = SOFT; ctx.font = font(12);
     if (spec.xLabel) { ctx.textAlign = 'center'; ctx.textBaseline = 'bottom'; ctx.fillText(spec.xLabel, ml + pw / 2, H - 5); }
     if (spec.yLabel) {
       ctx.save(); ctx.translate(13, mt + ph / 2); ctx.rotate(-Math.PI / 2);
@@ -283,7 +285,7 @@ var TRChart = (function () {
     }
     if (hasY2 && spec.y2Label) {
       ctx.save(); ctx.translate(W - 12, mt + ph / 2); ctx.rotate(Math.PI / 2);
-      ctx.fillStyle = spec.y2Color || '#888';
+      ctx.fillStyle = spec.y2Color || SOFT;
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(spec.y2Label, 0, 0); ctx.restore();
     }
 
@@ -335,10 +337,10 @@ var TRChart = (function () {
       rowsOut.push({ label: s.label, color: s.color, text: fmt(s.y[best], best), px: c.sx(s.x[best] + (s.barOffset || 0)), py: c.sy(s.y[best], s.axis) });
     }
     if (!rowsOut.length) return;
-    ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(43,40,35,.45)'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(Math.round(mx) + 0.5, c.mt); ctx.lineTo(Math.round(mx) + 0.5, c.mt + c.ph); ctx.stroke();
     for (k = 0; k < rowsOut.length; k++) {
-      ctx.fillStyle = rowsOut[k].color; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
+      ctx.fillStyle = rowsOut[k].color; ctx.strokeStyle = PAPER; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.arc(rowsOut[k].px, rowsOut[k].py, 4, 0, 6.3); ctx.fill(); ctx.stroke();
     }
     var head = (spec.xFmt ? spec.xFmt(xv) : (Math.round(xv * 100) / 100).toString());
@@ -354,7 +356,7 @@ var TRChart = (function () {
     var bx = mx + 14, by = Math.max(c.mt + 2, Math.min(my - bh / 2, c.mt + c.ph - bh - 2));
     if (bx + bw > c.W - 4) bx = mx - 14 - bw;
     if (bx < 2) bx = 2;
-    ctx.fillStyle = '#fff'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+    ctx.fillStyle = PAPER; ctx.strokeStyle = INK; ctx.lineWidth = 1;
     ctx.fillRect(bx, by, bw, bh); ctx.strokeRect(bx + 0.5, by + 0.5, bw, bh);
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     ctx.fillStyle = INK; ctx.font = font(12, true);
@@ -362,7 +364,7 @@ var TRChart = (function () {
     ctx.font = font(12);
     for (k = 0; k < lines.length; k++) {
       ctx.fillStyle = rowsOut[k].color; ctx.fillRect(bx + 8, by + 25 + k * 17, 9, 9);
-      ctx.fillStyle = '#222'; ctx.fillText(lines[k], bx + 22, by + 30 + k * 17);
+      ctx.fillStyle = INK; ctx.fillText(lines[k], bx + 22, by + 30 + k * 17);
     }
   }
 

@@ -1404,6 +1404,70 @@ var TR = (function () {
     return cam;
   }
 
+  // ---------------- 图版：赛道条外面的标注、时间都花在哪 ----------------
+  /** 一场里值得在赛道条外面标出来的几处，按要紧程度排好（prio 越小越要紧）。
+   *  每项 { key, prio, km: 引线落在第几公里, km0, km1: 这一处覆盖的路段（只有一个点时两者相等）, term: 粗体的名字, value: 读数 }。
+   *  opt.fadeAt：掉速点的进度 0~1（由调用方用坡度换算曲线算好，没有就不标）。 */
+  function highlights(tr, opt) {
+    opt = opt || {};
+    var out = [], n = tr.n, total = tr.cum[n - 1], i;
+    if (!(total > 0)) return out;
+    function add(o) { o.km0 = o.km0 === undefined ? o.km : o.km0; o.km1 = o.km1 === undefined ? o.km : o.km1; out.push(o); }
+    if (tr.hasTime) {
+      var sp = splits(tr), slow = null, fast = null;
+      for (i = 0; i < sp.length; i++) {
+        if (sp[i].d < 0.5) continue;   // 最后零头太短的一段不算，配速不稳
+        if (!slow || sp[i].pace > slow.pace) slow = sp[i];
+        if (!fast || sp[i].pace < fast.pace) fast = sp[i];
+      }
+      if (slow && sp.length >= 3) {
+        add({ key: 'slow', prio: 1, km: slow.endKm - slow.d / 2, km0: slow.endKm - slow.d, km1: slow.endKm,
+          term: '最慢的一公里', value: '第 ' + Math.ceil(slow.endKm - slow.d / 2) + ' 公里，' + fmtPace(slow.pace) });
+      }
+      var sl = stops(tr), mx = null;
+      for (i = 0; i < sl.length; i++) if (!mx || sl[i].dur > mx.dur) mx = sl[i];
+      if (mx && mx.dur >= 120) add({ key: 'stop', prio: 2, km: mx.km, term: '停得最久', value: Math.round(mx.dur / 60) + ' 分钟，第 ' + mx.km.toFixed(1) + ' 公里' });
+      if (fast && slow && fast !== slow && sp.length >= 3) {
+        add({ key: 'fast', prio: 7, km: fast.endKm - fast.d / 2, km0: fast.endKm - fast.d, km1: fast.endKm,
+          term: '最快的一公里', value: '第 ' + Math.ceil(fast.endKm - fast.d / 2) + ' 公里，' + fmtPace(fast.pace) });
+      }
+      if (isFinite(opt.fadeAt) && opt.fadeAt !== null) {
+        add({ key: 'fade', prio: 4, km: opt.fadeAt * total / 1000, term: '掉速点', value: '从这里起一直慢 12% 以上' });
+      }
+    }
+    if (tr.hasEle) {
+      var bs = bigSlopes(tr), up = null, dn = null;
+      for (i = 0; i < bs.length; i++) {
+        if (bs[i].up && (!up || bs[i].de > up.de)) up = bs[i];
+        if (!bs[i].up && (!dn || bs[i].de < dn.de)) dn = bs[i];
+      }
+      if (up) add({ key: 'climb', prio: 3, km: (up.km0 + up.km1) / 2, km0: up.km0, km1: up.km1, term: '最大的爬坡', value: '+' + Math.round(up.de) + ' m，平均 ' + Math.round(up.grade) + '%' });
+      if (dn) add({ key: 'descent', prio: 6, km: (dn.km0 + dn.km1) / 2, km0: dn.km0, km1: dn.km1, term: '最长的下坡', value: Math.round(dn.de) + ' m，平均 ' + Math.round(dn.grade) + '%' });
+      var top = 0;
+      for (i = 1; i < n; i++) if (tr.smooth[i] > tr.smooth[top]) top = i;
+      add({ key: 'top', prio: 5, km: tr.cum[top] / 1000, term: '最高点', value: Math.round(tr.smooth[top]) + ' m' });
+    }
+    out.sort(function (a, b) { return a.prio - b.prio; });
+    return out;
+  }
+
+  /** 时间都花在哪：上坡、平路、下坡各自的移动时间，加上停留，四份加起来等于总耗时。
+   *  返回 [{ key: 'up'|'flat'|'down'|'stop', name, t, frac }]；没有时间的轨迹返回 null。没有海拔时只分「移动」和「停留」。 */
+  function timeShares(tr) {
+    var st = tr.stats;
+    if (!tr.hasTime || !(st.elapsed > 0)) return null;
+    var ts = terrainSegs(tr), out = [], k, mov = 0;
+    if (ts && ts.mov !== null) {
+      var keys = ['up', 'flat', 'down'];
+      for (k = 0; k < 3; k++) { out.push({ key: keys[k], name: ts.sum[k].name, t: ts.sum[k].mov }); mov += ts.sum[k].mov; }
+    } else {
+      mov = st.moving; out.push({ key: 'move', name: '移动', t: mov });
+    }
+    out.push({ key: 'stop', name: '停留', t: Math.max(0, st.elapsed - mov) });
+    for (k = 0; k < out.length; k++) out[k].frac = out[k].t / st.elapsed;
+    return out;
+  }
+
   /** 画路线图用的抽稀点：墨卡托归一化坐标 + 对应的里程进度，最多约 maxPts 个点 */
   function routeShape(tr, maxPts) {
     var n = tr.n, step = Math.max(1, Math.ceil(n / (maxPts || 900))), xs = [], ys = [], fr = [], i, total = tr.cum[n - 1];
@@ -1415,7 +1479,7 @@ var TR = (function () {
   return {
     MOVE_V: MOVE_V, MATCH_R: MATCH_R, BUCKETS: BUCKETS,
     gainPrefix: gainPrefix, fingerStrip: fingerStrip, replayAt: replayAt, routeShape: routeShape, timeFrac: timeFrac, localKm: localKm, smoothTrack: smoothTrack,
-    pathAt: pathAt, followStep: followStep,
+    pathAt: pathAt, followStep: followStep, highlights: highlights, timeShares: timeShares,
     haversine: haversine, fmtHms: fmtHms, fmtPace: fmtPace, median: median,
     parseGpx: parseGpx, parseTcx: parseTcx, parseTrackFile: parseTrackFile, buildTrack: buildTrack, movingTime: movingTime,
     splits: splits, gradeSamples: gradeSamples, bucketStats: bucketStats,

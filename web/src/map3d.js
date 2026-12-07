@@ -18,7 +18,7 @@ function TRMap3D(root, hooks) {
   var src = null, entries = [], regionKey = '', showStops = true, exag = 1.5, quality = 'std';
   var scene = null, lines = [], labels = [], cam = { az: -0.4, pitch: 0.7, dist: 1000, tx: 0, ty: 0 };
   // 第一人称：跟着路线上的一个点往前看。follow 由外面传进来（当前点和前方一点的经纬度、海拔）
-  var follow = null, headYaw = 0, headPitch = 0, eyeH = 20, eyeZ = null, eyeZT = 0;
+  var follow = null, headYaw = 0, headPitch = 0, eyeH = 20, eyeZ = null, eyeZT = 0, eyeAlt = null;
   var stat = { dem: '', texOk: 0, texFail: 0, texTotal: 0 };
 
   function el(tag, cls) { var e = document.createElement(tag); e.className = cls; root.appendChild(e); return e; }
@@ -533,6 +533,7 @@ function TRMap3D(root, hooks) {
     if (eyeZ === null) eyeZ = ez;
     else eyeZ += (ez - eyeZ) * (1 - Math.exp(-tdt / 0.25));
     ez = Math.max(eyeZ, minEz);
+    eyeAlt = ez / exag + scene.h0;   // 镜头真正的海拔（米），给测试和读数用
     var hx = lx(follow.headLon), hy = ly(follow.headLat), hz = (follow.headEle - scene.h0) * exag + eyeH * exag;
     var dx = hx - ex, dy = hy - ey, dz = hz - ez;
     var ca = Math.cos(headYaw), sa = Math.sin(headYaw);
@@ -828,7 +829,7 @@ function TRMap3D(root, hooks) {
       if (!follow) return null;
       var ground = scene && scene.Hg ? gridHeight(TR.worldX(follow.lon), TR.worldY(follow.lat)) : follow.ele;
       return { eyeH: eyeH, headYaw: headYaw, headPitch: headPitch, lon: follow.lon, lat: follow.lat,
-        ele: follow.ele, ground: ground, h0: scene ? scene.h0 : 0, exag: exag };
+        ele: follow.ele, ground: ground, eyeAlt: eyeAlt, h0: scene ? scene.h0 : 0, exag: exag };
     },
     /** 测试用：直接摆相机 */
     setCamera: function (c) { for (var k in c) if (c.hasOwnProperty(k)) cam[k] = c[k]; clampCam(); invalidate(); },

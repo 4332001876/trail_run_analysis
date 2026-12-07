@@ -1,21 +1,31 @@
-/* 界面：文件输入、轨迹列表、导航栏和各个面板。只用 ES5 语法。 */
+/* 界面：文件输入、轨迹列表、图版、往下的五行、拇指索引和四扇门。只用 ES5 语法。
+ * 整页围着「这一场」转：图版、每一行的大字答案、单场的图和表都看它；多场的图把它画粗一点。 */
 (function () {
   'use strict';
 
-  var PALETTE = ['#2ca02c', '#9467bd', '#ff7f0e', '#1f77b4', '#d62728', '#8c564b', '#e377c2', '#17becf', '#bcbd22', '#7f7f7f'];
-  var SEG_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#09969b'];
-  var TABS = [
-    ['help', '使用教程'], ['overview', '概览'], ['play', '比赛回放'], ['splits', '每公里分段'], ['profile', '海拔与速度'], ['grade', '坡度表现'], ['terrain', '上下坡'],
-    ['gap', '坡度修正配速'], ['compare', '两场对比'], ['stops', '停留'], ['itra', 'ITRA 估分'], ['map', '地图']
-  ];
+  // 轨迹的颜色：颜料色，两两拉得开。朱砂和群青留给「这一场」和「对照」，不进这一组
+  var PALETTE = ['#0e7d5a', '#8a4fb0', '#c98a00', '#1f6f8b', '#b5476b', '#6b7b2e', '#8a5a2b', '#3f8f6b', '#c0582b', '#6a6153'];
+  var FOCUS_C = '#d23c1c', OTHER_C = '#2350ba', INK = '#2b2823';
+  var SEG_COLORS = ['#d23c1c', '#0e7d5a', '#2350ba', '#c98a00', '#8a4fb0', '#1f6f8b'];
+  // 拇指索引的五个标签加上图版
+  var SECS = [['q0', '全景', '00'], ['q1', '时间', '01'], ['q2', '后程', '02'], ['q3', '坡', '03'], ['q4', '比较', '04'], ['q5', '地图', '05']];
+  var ICONS = {
+    q0: '<rect x="3" y="4" width="16" height="14"/><path d="M3 14l4-4 3 3 4-6 5 7"/>',
+    q1: '<circle cx="11" cy="12" r="7.5"/><path d="M11 7.5V12l3 2M9 2.5h4"/>',
+    q2: '<path d="M3 6h5l3 4h4l4 6"/><path d="M15 16h4v-4"/>',
+    q3: '<path d="M2 18L11 5l9 13z"/><path d="M8 18l3-4 3 4"/>',
+    q4: '<path d="M3 16l5-6 4 3 7-8"/><path d="M3 19h16" stroke-dasharray="2 2"/>',
+    q5: '<path d="M11 20c-4-5-6-8-6-11a6 6 0 0 1 12 0c0 3-2 6-6 11z"/><circle cx="11" cy="9" r="2"/>'
+  };
 
   var state = {
-    tracks: [], seq: 0, tab: 'help', dirty: {},
-    matches: {}, cmpA: null, cmpB: null, cmpAuto: true,
+    tracks: [], seq: 0, dirty: {}, focusId: null, cur: 'q0',
+    matches: {}, cmpB: null,
     itra: { curve: TR.ITRA_DEFAULT.slice(), mode: 'raw', pending: false, calId: null, calScore: null, calCat: null, calEkm: null },
-    // 回放：id 是选中的轨迹；frac 是全程进度 0~1；dur 是整场播完要多少秒
-    play: { id: null, frac: 0, speed: 0.2, loop: false, playing: false, raf: 0, last: 0, entry: null, forId: null, binsKey: '', strip: null, shape: null, gain: null,
-      view: '3d', exag: 2.5, v3: null, v3Key: '', eyeH: 20 },
+    // 回放：放的是「这一场」；frac 是全程进度（按时间）0~1。
+    // 图版上的回放按「整场多少秒播完」（dur）；第一人称按「每秒前进多少公里」（speed），镜头移动的快慢固定，不容易晕
+    play: { id: null, frac: 0, dur: 20, speed: 0.2, loop: false, playing: false, raf: 0, last: 0, entry: null, forId: null, binsKey: '', strip: null, shape: null, gain: null,
+      view: '2d', exag: 2.5, v3: null, v3Key: '', eyeH: 20, items: [], itemsKey: '' },
     map: { mode: null, obj: null, src: 'amap-sat', color: 'track', stops: true, km: true, region: 'all', exag: 1.5, quality: 'std', url: '', gcj: false, fp: false }
   };
 
@@ -38,7 +48,8 @@
   }
   var RUN_HEAD = '<th>心率 A / B</th><th>步频 A / B</th><th>步幅 A / B</th>';
   var BAND_SHORT = ['陡降', '缓降', '平路', '缓升', '陡升'];   // 和 TR.BUCKETS 一一对应
-  var TERR_COL = ['#e8743b', '#9aa5b5', '#35b8ee'];             // 上坡、平路、下坡
+  var TERR_COL = ['#c2611e', '#b9ae98', '#2f7f9e'];             // 上坡、平路、下坡
+  var STOP_C = '#2b2823';                                       // 停留
   function kmh(v) { return (v * 3.6).toFixed(1); }
   /** 快了还是慢了：ratio 是「后 ÷ 前」的速度比，慢了标红 */
   function chgCell(ratio, text) { return '<td' + (ratio === null ? '' : (ratio < 1 ? ' class="pos"' : ' class="neg"')) + '>' + text + '</td>'; }
@@ -60,6 +71,19 @@
   function vis() { return state.tracks.filter(function (e) { return e.visible; }); }
   function timed() { return state.tracks.filter(function (e) { return e.visible && e.tr.hasTime; }); }
   function byId(id) { for (var i = 0; i < state.tracks.length; i++) if (String(state.tracks[i].id) === String(id)) return state.tracks[i]; return null; }
+  /** 「这一场」可以从哪些里面挑：有带时间的就只在带时间的里挑，否则在勾选的里挑 */
+  function focusList() { var t = timed(); return t.length ? t : vis(); }
+  /** 「这一场」：选过的那条；没选过或被去掉、取消勾选了，就取最近的一场 */
+  function focus() {
+    var list = focusList(), i;
+    for (i = 0; i < list.length; i++) if (String(list[i].id) === String(state.focusId)) return list[i];
+    var e = list.length ? list[list.length - 1] : null;
+    state.focusId = e ? e.id : null;
+    return e;
+  }
+  function isFocus(e) { var f = focus(); return !!f && f === e; }
+  /** 多场叠在一张图上时，「这一场」的线画粗一点 */
+  function lw(e, w) { return isFocus(e) ? w * 1.5 : w * 0.85; }
 
   // ======================= 文件输入 =======================
   function setStatus(html) { $('status').innerHTML = html; }
@@ -148,9 +172,9 @@
         s += '。';
         for (var k = 0; k < errs.length; k++) s += '<br><span class="err">' + esc(errs[k]) + '</span>';
         setStatus(s);
-        state.cmpAuto = true;
-        if (wasEmpty && okN > 0 && state.tab === 'help') state.tab = 'overview';   // 第一次载入后直接看结果
+        if (wasEmpty && okN > 0) state.focusId = null;   // 第一次载入：「这一场」取最近的一场
         refresh();
+        if (wasEmpty && okN > 0) { try { window.scrollTo(0, 0); } catch (e) { /* 忽略 */ } }
         return;
       }
       var f = gpx[idx++];
@@ -212,7 +236,7 @@
     $('inDir').onchange = onPick;
     if (!('webkitdirectory' in $('inDir'))) $('lblDir').style.display = 'none';
     $('btnClear').onclick = function () {
-      state.tracks = []; state.matches = {}; state.cmpA = state.cmpB = null;
+      state.tracks = []; state.matches = {}; state.cmpB = null; state.focusId = null;
       closeMap(); setStatus(''); refresh();
     };
     var depth = 0, mask = $('dropMask');
@@ -222,6 +246,8 @@
       for (i = 0; i < t.length; i++) if (t[i] === 'Files') return true;
       return false;
     }
+    // 空的图版整块都能点：点了就弹出选文件
+    $('invite').addEventListener('click', function (ev) { if (ev.target.tagName !== 'LABEL') $('inFiles').click(); });
     document.addEventListener('dragenter', function (e) { if (!hasFiles(e)) return; e.preventDefault(); depth++; mask.className = 'drop-mask show'; });
     document.addEventListener('dragover', function (e) { if (!hasFiles(e)) return; e.preventDefault(); });
     document.addEventListener('dragleave', function (e) { if (!hasFiles(e)) return; if (--depth <= 0) { depth = 0; mask.className = 'drop-mask'; } });
@@ -237,7 +263,7 @@
     var h = '', i, e, st;
     for (i = 0; i < state.tracks.length; i++) {
       e = state.tracks[i]; st = e.tr.stats;
-      h += '<tr data-id="' + e.id + '">' +
+      h += '<tr data-id="' + e.id + '"' + (isFocus(e) ? ' class="focus"' : '') + '>' +
         '<td><input type="checkbox" class="t-vis"' + (e.visible ? ' checked' : '') + ' title="参与图表"></td>' +
         '<td><input type="color" class="t-color" value="' + e.color + '" title="颜色"></td>' +
         '<td><input type="text" class="t-name" value="' + esc(e.name) + '" title="文件：' + esc(e.file) + '"></td>' +
@@ -262,7 +288,7 @@
     tbl.addEventListener('change', function (ev) {
       var e = rowEntry(ev.target), c = ev.target.className;
       if (!e) return;
-      if (c === 't-vis') { e.visible = ev.target.checked; state.cmpAuto = true; }
+      if (c === 't-vis') e.visible = ev.target.checked;
       else if (c === 't-color') e.color = ev.target.value;
       else if (c === 't-name') e.name = ev.target.value.replace(/^\s+|\s+$/g, '') || e.name;
       refresh(true);   // 列表本身不用重画，免得正在编辑的输入框丢失焦点
@@ -272,36 +298,103 @@
       var e = rowEntry(ev.target);
       if (!e) return;
       state.tracks.splice(state.tracks.indexOf(e), 1);
-      state.cmpAuto = true;
       refresh();
     });
   }
 
-  // ======================= 导航和刷新 =======================
-  var renderers = { help: function () {} };   // 使用教程是写死在页面里的文字，不需要重画
+  // ======================= 分节、刷新、拇指索引 =======================
+  // 整页是一张纸往下排：图版（q0）和五行（q1~q5）。每一节有一个 renderer；数据变了先全部记成「待画」，
+  // 只画视口附近的几节，其余的等滚过来再画。折起来的凭据点开时再画（画布藏着的时候宽度是 0，画不出来）。
+  var renderers = {};
+  var helpOpen = false;
 
-  function showTab(id) {
-    state.tab = id;
-    if (state.play.playing && id !== 'play' && !(id === 'map' && state.map.fp)) setPlaying(false);
-    // 没有轨迹时，除了使用教程，其他标签都只显示一句「还没有载入轨迹」
-    var i, btns = $('nav').getElementsByTagName('button'), show = state.tracks.length > 0 || id === 'help';
-    for (i = 0; i < btns.length; i++) btns[i].className = btns[i].getAttribute('data-tab') === id ? 'on' : '';
-    for (i = 0; i < TABS.length; i++) $('p-' + TABS[i][0]).className = 'panel' + (TABS[i][0] === id && show ? ' on' : '');
-    $('noData').className = 'panel' + (show ? '' : ' on');
-    if (show && state.dirty[id]) { state.dirty[id] = false; renderers[id](); }
-    if (id === 'map' && state.map.obj) state.map.obj.redraw();
+  /** 这一节离视口近不近（上下各多看 margin 像素，默认一屏） */
+  function nearView(el, margin) {
+    if (!el) return false;
+    var r = el.getBoundingClientRect(), vh = window.innerHeight || 800;
+    margin = margin === undefined ? vh : margin;
+    return r.height > 0 && r.bottom > -margin && r.top < vh + margin;
   }
+  function renderSec(id) { state.dirty[id] = false; renderers[id](); }
+  function renderVisible() {
+    if (!state.tracks.length) return;
+    for (var i = 0; i < SECS.length; i++) { var id = SECS[i][0]; if (state.dirty[id] && nearView($(id))) renderSec(id); }
+  }
+  function markAll() { for (var i = 0; i < SECS.length; i++) state.dirty[SECS[i][0]] = true; }
+  function bodyClass() { document.body.className = (state.tracks.length ? 'has' : 'empty') + (helpOpen ? ' help-open' : ''); }
 
-  /** 数据变了：重画轨迹列表，标记所有面板待刷新，只立即重画当前面板 */
+  /** 数据变了：重画轨迹列表，所有节记成待画，立即画视口附近的 */
   function refresh(keepTable) {
-    var has = state.tracks.length > 0, i;
-    $('trackBox').style.display = has ? '' : 'none';
-    $('btnShare').style.display = has ? '' : 'none';
+    bodyClass();
+    $('nTracks').innerHTML = String(state.tracks.length);
     if (!keepTable) renderTrackTable();
     state.costKey = null;
-    for (i = 0; i < TABS.length; i++) state.dirty[TABS[i][0]] = true;
-    showTab(state.tab);
+    if (!state.tracks.length && state.play.playing) setPlaying(false);
+    markAll();
+    renderVisible();
+    syncThumb();
     syncMap();
+  }
+
+  /** 换「这一场」：图版、每一行的答案、单场的图表都跟着换 */
+  function setFocus(id) {
+    var e = byId(id), p = state.play;
+    if (!e) return;
+    state.focusId = e.id;
+    if (p.playing) setPlaying(false);
+    p.forId = null; p.frac = 0;
+    if (state.map.fp) { state.map.fpId = e.id; p.entry = e; p.fpPath = null; p.fpCam = null; }
+    renderTrackTable();
+    markAll(); renderVisible(); syncMap();
+    if (state.map.fp) { syncFpUi(); drawPlay(); }
+  }
+  function stepFocus(d) {
+    var l = focusList(), i = l.indexOf(focus());
+    if (i >= 0 && i + d >= 0 && i + d < l.length) setFocus(l[i + d].id);
+  }
+
+  /** 拇指索引：哪一节的顶边过了视口高度的 40%，哪个标签就变成墨底白字。只改类名，不重画 */
+  function syncThumb() {
+    var vh = window.innerHeight || 800, cur = 'q0', i;
+    for (i = 0; i < SECS.length; i++) {
+      var r = $(SECS[i][0]).getBoundingClientRect();
+      if (r.height > 0 && r.top <= vh * 0.4) cur = SECS[i][0];
+    }
+    state.cur = cur;
+    var as = $('thumb').getElementsByTagName('a');
+    for (i = 0; i < as.length; i++) as[i].className = as[i].getAttribute('data-go') === cur ? 'on' : '';
+  }
+  /** 跳到某一节：先把它画好，再滚过去 */
+  function go(id) {
+    var el = $(id);
+    if (!el) return;
+    if (state.tracks.length && state.dirty[id]) renderSec(id);
+    var top = el.getBoundingClientRect().top + (window.pageYOffset || document.documentElement.scrollTop) - ($('q0') === el ? 0 : 46);
+    window.scrollTo(0, Math.max(0, top));
+    renderVisible(); syncThumb();
+  }
+
+  /** 折起来的凭据：点开就画这一节 */
+  function toggleFold(btn) {
+    var body = $(btn.getAttribute('data-fold')), open = btn.getAttribute('aria-expanded') !== 'true';
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    body.className = 'foldbody' + (open ? ' open' : '');
+    var sec = btn.parentNode;
+    while (sec && !sec.getAttribute('data-sec')) sec = sec.parentNode;
+    if (open && sec && state.tracks.length) renderSec(sec.getAttribute('data-sec'));
+  }
+  /** 四扇门：同一时间只开一扇 */
+  function openDoor(id, force) {
+    var doors = document.querySelectorAll('button.door'), i, want = force === undefined ? null : force;
+    for (i = 0; i < doors.length; i++) {
+      var d = doors[i], me = d.getAttribute('data-door') === id;
+      var open = me ? (want === null ? d.getAttribute('aria-expanded') !== 'true' : want) : false;
+      d.setAttribute('aria-expanded', open ? 'true' : 'false');
+      $(d.getAttribute('data-door')).className = 'panel-door' + (open ? ' open' : '');
+      if (d.getAttribute('data-door') === 'dHelp') helpOpen = open;
+    }
+    bodyClass();
+    if (id === 'dItra' && $('dItra').className.indexOf('open') >= 0 && state.tracks.length) renderItraPanel();
   }
 
   /** 带搜索的下拉栏，给选项可能很多的地方用（选轨迹）。
@@ -387,8 +480,8 @@
     return id === null ? null : byId(id);
   }
 
-  // ======================= 概览 =======================
-  renderers.overview = function () {
+  // ======================= 04 各场汇总、和基准场比 =======================
+  function renderOverview() {
     var list = vis(), i, e, st, km, bs;
     var h = '<tr><th class="l">轨迹</th><th>日期</th><th>出发</th><th>距离</th><th>手表里程</th><th>总耗时</th><th>移动时间</th><th>停留</th>' +
       '<th>平均配速</th><th>移动配速</th><th>爬升</th><th>下降</th><th>海拔范围</th><th>平均心率</th><th>最大心率</th><th>步频</th><th>步幅</th>' +
@@ -398,7 +491,7 @@
       var rm = TR.runMetrics(e.tr);
       var stop = st.elapsed !== null ? st.elapsed - st.moving : null;
       var fade = st.halfT ? ((st.elapsed - st.halfT) / st.halfT - 1) * 100 : null;
-      h += '<tr><td class="l">' + swatch(e) + '</td>' +
+      h += '<tr' + (isFocus(e) ? ' class="focus"' : '') + '><td class="l">' + swatch(e) + '</td>' +
         '<td>' + (e.tr.startMs !== null ? dateStr(e.tr.startMs) : '--') + '</td>' +
         '<td>' + (e.tr.startMs !== null ? timeStr(e.tr.startMs) : '--') + '</td>' +
         '<td>' + km.toFixed(2) + ' km</td>' +
@@ -420,10 +513,9 @@
     }
     setTable('tOverview', '各场汇总', list.length ? h : '<tr><td class="l">没有勾选任何轨迹</td></tr>');
 
-    // 和基准场比：基准 = 100
-    var tl = timed(), base = fillCombo(combos.base, tl, state.baseId);
+    // 和基准场比：基准 = 100。没挑过基准场时就拿「这一场」当基准
+    var tl = timed(), f0 = focus(), base = fillCombo(combos.base, tl, state.baseId !== undefined && state.baseId !== null && byId(state.baseId) ? state.baseId : (f0 ? f0.id : null));
     if (!base) { setTable('tIndex', '和基准场比（基准 = 100）', '<tr><td class="l">没有带时间信息的轨迹</td></tr>'); return; }
-    state.baseId = base.id;
     function perfOf(x) { return x.tr.perf || (x.tr.perf = TR.perfItems(x.tr, x.tr.samples, x.tr.bs)); }
     var units = [' ekm/h', ' m/h', ' km/h', ' km/h', ''], digs = [1, 0, 1, 1, 2], bi = perfOf(base), k;
     var hi = '<tr><th class="l">轨迹</th><th>综合</th>';
@@ -437,11 +529,12 @@
       hi += '</tr>';
     }
     setTable('tIndex', '和基准场比（基准 = 100）：基准是 ' + base.name, hi);
-  };
+  }
 
-  // ======================= 每公里分段 =======================
-  renderers.splits = function () {
-    var e = fillCombo(combos.split, timed(), combos.split.value());
+  // ======================= 01 每公里分段 =======================
+  function renderSplits() {
+    var e = focus();
+    if (e && !e.tr.hasTime) e = null;
     if (!e) { setTable('tSplits', '每公里分段', '<tr><td class="l">没有带时间信息的轨迹</td></tr>'); TRChart.draw($('cSplits'), { series: [], height: 120 }); return; }
     var rows = e.tr.splits || (e.tr.splits = TR.splits(e.tr)), x = [], pace = [], hr = [], i;
     var h = '<tr><th>公里</th><th>用时</th><th>配速</th><th>爬升</th><th>下降</th><th>平均心率</th><th>步频</th><th>步幅</th></tr>';
@@ -451,17 +544,17 @@
       h += '<tr><td>' + r.label + '</td><td>' + TR.fmtHms(r.t) + '</td><td>' + TR.fmtPace(r.pace) + '</td><td>+' + r.gain.toFixed(0) + ' m</td><td>-' + r.loss.toFixed(0) + ' m</td><td>' + fHr(r.hr) + '</td><td>' + fSpm(r.spm) + '</td><td>' + fStride(r.stride) + '</td></tr>';
     }
     setTable('tSplits', e.name + '：每公里分段', h);
-    var series = [{ type: 'bars', x: x, y: pace, color: e.color, label: '配速', barWidth: 0.8, fmt: function (v) { return TR.fmtPace(v * 60) + ' /km'; } }];
-    if (e.tr.hasHr) series.push({ type: 'line', x: x, y: hr, color: '#d62728', label: '平均心率', axis: 'y2', width: 1.8, marker: true, fmt: function (v) { return v.toFixed(0) + ' bpm'; } });
+    var series = [{ type: 'bars', x: x, y: pace, color: FOCUS_C, label: '配速', barWidth: 0.8, fmt: function (v) { return TR.fmtPace(v * 60) + ' /km'; } }];
+    if (e.tr.hasHr) series.push({ type: 'line', x: x, y: hr, color: INK, label: '平均心率', axis: 'y2', width: 1.6, marker: true, fmt: function (v) { return v.toFixed(0) + ' bpm'; } });
     TRChart.draw($('cSplits'), {
       title: e.name + '：每公里配速', height: 320, series: series, yZero: true,
-      xLabel: '公里', yLabel: '配速 (分钟/公里)', y2Label: '心率 (bpm)', y2Color: '#d62728',
+      xLabel: '公里', yLabel: '配速 (分钟/公里)', y2Label: '心率 (bpm)',
       xFmt: function (v) { return '第 ' + Math.max(1, Math.round(v)) + ' 公里'; }
     });
-  };
+  }
 
-  // ======================= 海拔与速度 =======================
-  renderers.profile = function () {
+  // ======================= 02 沿途的海拔、速度、心率 =======================
+  function renderProfile() {
     var byTime = $('selX').value === 't', all = vis(), tl = timed(), i, e, p, b;
     var eleS = [], spdS = [], hrS = [], tmpS = [], cadS = [], strS = [];
     var list = byTime ? tl : all;
@@ -469,12 +562,12 @@
       e = list[i];
       if (!e.tr.hasEle) continue;
       p = TR.profile(e.tr, byTime, 1500);
-      eleS.push({ type: 'line', x: p.x, y: p.y, color: e.color, label: e.name, width: 1.8, fmt: function (v) { return v.toFixed(0) + ' m'; } });
+      eleS.push({ type: 'line', x: p.x, y: p.y, color: e.color, label: e.name, width: lw(e, 1.8), fmt: function (v) { return v.toFixed(0) + ' m'; } });
     }
     for (i = 0; i < tl.length; i++) {
       e = tl[i];
       b = TR.binned(e.tr, byTime, byTime ? 120 : 250);
-      spdS.push({ type: 'line', x: b.x, y: b.spd, color: e.color, label: e.name, width: 1.6, fmt: function (v) { return v.toFixed(1) + ' km/h（' + TR.fmtPace(3600 / v) + '）'; } });
+      spdS.push({ type: 'line', x: b.x, y: b.spd, color: e.color, label: e.name, width: lw(e, 1.6), fmt: function (v) { return v.toFixed(1) + ' km/h（' + TR.fmtPace(3600 / v) + '）'; } });
       if (e.tr.hasHr) hrS.push({ type: 'line', x: b.x, y: b.hr, color: e.color, label: e.name, width: 1.6, fmt: function (v) { return v.toFixed(0) + ' bpm'; } });
       if (TR.runMetrics(e.tr).hasCad) {
         cadS.push({ type: 'line', x: b.x, y: b.spm, color: e.color, label: e.name, width: 1.6, fmt: function (v) { return v.toFixed(0) + ' 步/分'; } });
@@ -491,10 +584,10 @@
     TRChart.draw($('cStride'), { title: '步幅', height: 240, series: strS, xLabel: xl, yLabel: '步幅 (米)', xFmt: xf, xPad: 0, yZero: true, empty: '没有步频数据，算不出步幅' });
     $('cTemp').style.display = tmpS.length ? '' : 'none';   // 多数手表导出的文件没有温度，没有就不占地方
     if (tmpS.length) TRChart.draw($('cTemp'), { title: '温度（手表传感器，戴在手腕上会偏高）', height: 240, series: tmpS, xLabel: xl, yLabel: '温度 (℃)', xFmt: xf, xPad: 0 });
-  };
+  }
 
-  // ======================= 坡度表现 =======================
-  renderers.grade = function () {
+  // ======================= 03 坡度表现 =======================
+  function renderGrade() {
     var list = timed(), i, k, e;
     var panels = [
       { id: 'cG1', title: '水平速度', y: '速度 (km/h)', fn: function (s) { return s[1] * 3.6; }, range: [0, 14], unit: ' km/h', d: 1 },
@@ -521,17 +614,17 @@
         e = list[i];
         var t = TR.medianTrend(e.tr.samples, fnOf(pn, e));
         series.push({ type: 'band', x: t.x, y: t.q75, y0: t.q25, color: e.color, alpha: 0.12 });
-        series.push({ type: 'line', x: t.x, y: t.y, color: e.color, label: e.name, width: 2.2, fmt: (function (p) { return function (val) { return val.toFixed(p.d) + p.unit; }; })(pn) });
+        series.push({ type: 'line', x: t.x, y: t.y, color: e.color, label: e.name, width: lw(e, 2.2), fmt: (function (p) { return function (val) { return val.toFixed(p.d) + p.unit; }; })(pn) });
       }
       if (k === 0 && list.length) {
         var gx = [], gy = [], g;
         for (g = -30; g <= 30; g += 0.5) { gx.push(g); gy.push(TR.tobler(g)); }
-        series.push({ type: 'line', x: gx, y: gy, color: '#444444', label: 'Tobler 徒步函数', width: 1.2, dash: [5, 4], alpha: 0.7, hover: false });
+        series.push({ type: 'line', x: gx, y: gy, color: INK, label: 'Tobler 徒步函数', width: 1.2, dash: [5, 4], alpha: 0.7, hover: false });
       }
       TRChart.draw($(pn.id), {
         title: pn.title, height: 360, series: series, xRange: [-32, 32], yRange: pn.range,
-        xLabel: '坡度 (%)', yLabel: pn.y, vlines: [{ x: 0, color: '#999', dash: [2, 3] }],
-        hlines: k === 1 ? [{ y: 0, color: '#bbb' }] : [],
+        xLabel: '坡度 (%)', yLabel: pn.y, vlines: [{ x: 0, color: '#9d9482', dash: [2, 3] }],
+        hlines: k === 1 ? [{ y: 0, color: '#b9ae98' }] : [],
         xFmt: function (val) { return '坡度约 ' + (Math.round(val / 6 - 0.5) * 6 + 3) + '%（中位数）'; },
         empty: list.length && pn.empty ? pn.empty : '没有带时间信息的轨迹'
       });
@@ -568,10 +661,10 @@
       xFmt: function (v) { var b = H[0], q; for (q = 1; q < H.length; q++) if (Math.abs(H[q] - v) < Math.abs(b - v)) b = H[q]; return '升高 ' + b + ' 米'; },
       empty: list.length ? '没有海拔数据' : '没有带时间信息的轨迹'
     });
-  };
+  }
 
-  // ======================= 上下坡 =======================
-  renderers.terrain = function () {
+  // ======================= 03 上下坡 =======================
+  function renderTerrain() {
     var list = vis().filter(function (x) { return x.tr.hasEle; }), tl = [], i, k, e, ts, o;
     var names = ['上坡', '平路', '下坡'], h = '<tr><th class="l">轨迹</th>';
     for (k = 0; k < 3; k++) h += '<th>' + names[k] + '路程</th><th>' + names[k] + '时间</th><th>' + names[k] + '速度</th>' + (k === 0 ? '<th>爬升速率</th>' : (k === 2 ? '<th>下降速率</th>' : ''));
@@ -598,7 +691,8 @@
       { title: '各自的速度（不含停留）', height: 300, yLabel: '速度 (km/h)', yZero: true, fmt: function (v) { return v.toFixed(1) + ' km/h（' + TR.fmtPace(3600 / v) + '）'; }, empty: '没有带时间信息的轨迹' });
 
     // 选一场：海拔按上坡 / 平路 / 下坡着色，下面列出每个大坡
-    e = fillCombo(combos.terr, list, combos.terr.value());
+    e = focus();
+    if (e && !e.tr.hasEle) e = list.length ? list[list.length - 1] : null;
     if (!e) { $('tSlopes').innerHTML = ''; TRChart.draw($('cTerrEle'), { series: [], height: 120, empty: '没有带海拔的轨迹' }); return; }
     var tr = e.tr, step = Math.max(1, Math.ceil(tr.n / 1500)), series = [], lx = [], ly = [], lt = [], j;
     ts = TR.terrainSegs(tr);
@@ -609,7 +703,7 @@
       series.push({ type: 'area', x: sx, y: sy, color: TERR_COL[1 - sg.type], alpha: 0.85, label: names[1 - sg.type], hover: false });
     }
     lx.push(tr.cum[tr.n - 1] / 1000); ly.push(tr.smooth[tr.n - 1]); lt.push(lt.length ? lt[lt.length - 1] : 1);
-    series.push({ type: 'line', x: lx, y: ly, color: '#14284b', label: '海拔', width: 1.5, legend: false, fmt: function (v, q) { return v.toFixed(0) + ' m，' + names[lt[q]]; } });
+    series.push({ type: 'line', x: lx, y: ly, color: INK, label: '海拔', width: 1.5, legend: false, fmt: function (v, q) { return v.toFixed(0) + ' m，' + names[lt[q]]; } });
     TRChart.draw($('cTerrEle'), {
       title: e.name + '：哪里是上坡，哪里是下坡', height: 300, series: series, xPad: 0,
       xLabel: '距离 (公里)', yLabel: '海拔 (米)', xFmt: function (v) { return '第 ' + v.toFixed(2) + ' 公里'; }
@@ -624,7 +718,7 @@
         '<td>' + fHr(o.run.hr) + '</td><td>' + fSpm(o.run.spm) + '</td><td>' + fStride(o.run.stride) + '</td></tr>';
     }
     setTable('tSlopes', e.name + '：升降 100 米以上的大坡', big.length ? hb : '<tr><td class="l">这条轨迹没有升降 100 米以上的大坡</td></tr>');
-  };
+  }
 
   // ======================= 坡度修正配速 =======================
   function costCurve() {
@@ -636,7 +730,8 @@
     return state.cost;
   }
 
-  renderers.gap = function () {
+  // ======================= 02 坡度修正配速 =======================
+  function renderGap() {
     var list = timed(), cost = costCurve(), s1 = [], s2 = [], i, marks = [];
     var hf = '<tr><th class="l">轨迹</th><th>开头 25%</th><th>最后 25%</th><th>最后 ÷ 开头</th><th>全程走势</th><th>掉速点</th></tr>';
     if (cost) {
@@ -649,7 +744,7 @@
         }
         var r1 = TR.rollingMedian(fr, gap), r2 = TR.rollingMedian(fh, gh), pt = TR.paceTrend(fr, gap);
         var spd = function (v) { return v.toFixed(1) + ' km/h'; };
-        hf += '<tr><td class="l">' + swatch(e) + '</td>';
+        hf += '<tr' + (isFocus(e) ? ' class="focus"' : '') + '><td class="l">' + swatch(e) + '</td>';
         if (!pt) hf += '<td>--</td><td>--</td><td>--</td><td>--</td><td>--</td></tr>';
         else {
           var keep = pt.first && pt.last ? pt.last / pt.first : null;
@@ -658,8 +753,8 @@
             '<td>' + (pt.fadeAt === null ? '没有' : '第 ' + (pt.fadeAt * e.tr.stats.dist / 1000).toFixed(1) + ' 公里（' + (pt.fadeAt * 100).toFixed(0) + '%）') + '</td></tr>';
           if (pt.fadeAt !== null) marks.push({ x: pt.fadeAt * 100, color: e.color, dash: [6, 4], width: 2 });
         }
-        s1.push({ type: 'line', x: r1.x.map(function (v) { return v * 100; }), y: r1.y, color: e.color, label: e.name, width: 2.2, fmt: function (v) { return v.toFixed(1) + ' km/h（' + TR.fmtPace(3600 / v) + '）'; } });
-        if (r2.x.length) s2.push({ type: 'line', x: r2.x.map(function (v) { return v * 100; }), y: r2.y, color: e.color, label: e.name, width: 2.2, fmt: fix(2) });
+        s1.push({ type: 'line', x: r1.x.map(function (v) { return v * 100; }), y: r1.y, color: e.color, label: e.name, width: lw(e, 2.2), fmt: function (v) { return v.toFixed(1) + ' km/h（' + TR.fmtPace(3600 / v) + '）'; } });
+        if (r2.x.length) s2.push({ type: 'line', x: r2.x.map(function (v) { return v * 100; }), y: r2.y, color: e.color, label: e.name, width: lw(e, 2.2), fmt: fix(2) });
       }
     }
     var why = list.length ? '样本太少，拟合不出坡度换算曲线' : '没有带时间信息的轨迹';
@@ -670,8 +765,8 @@
     TRChart.draw($('cCost'), {
       title: cost ? '坡度换算曲线（' + cost.nSamples + ' 个样本，平路中位速度 ' + (cost.flatSpeed * 3.6).toFixed(1) + ' km/h）' : '坡度换算曲线',
       height: 260, xLabel: '坡度 (%)', yLabel: '相对平路的速度', yZero: true, empty: why,
-      series: cost ? [{ type: 'line', x: cost.centers, y: cost.rel, color: '#333333', label: '相对速度', marker: true, width: 2, fmt: function (v) { return (v * 100).toFixed(0) + '%'; } }] : [],
-      hlines: [{ y: 1, color: '#bbb' }], vlines: [{ x: 0, color: '#999', dash: [2, 3] }],
+      series: cost ? [{ type: 'line', x: cost.centers, y: cost.rel, color: INK, label: '相对速度', marker: true, width: 2, fmt: function (v) { return (v * 100).toFixed(0) + '%'; } }] : [],
+      hlines: [{ y: 1, color: '#b9ae98' }], vlines: [{ x: 0, color: '#9d9482', dash: [2, 3] }],
       xFmt: function (v) { return '坡度 ' + v.toFixed(0) + '%'; }
     });
 
@@ -690,8 +785,8 @@
     }
     setTable('tHalf', '同一种坡度上，前半程 → 后半程的速度', list.length ? hh : '<tr><td class="l">没有带时间信息的轨迹</td></tr>');
     groupBars('cHalf', list, BAND_SHORT, function (x) { return halfOf(x).bands.map(function (b) { return b.ratio === null ? null : (b.ratio - 1) * 100; }); },
-      { title: '后半程比前半程快（+）或慢（-）了多少', height: 320, yLabel: '速度变化 (%)', hlines: [{ y: 0, color: '#14284b', width: 2 }], fmt: function (v) { return signed(v, 0) + '%'; }, empty: '没有带时间信息的轨迹' });
-  };
+      { title: '后半程比前半程快（+）或慢（-）了多少', height: 320, yLabel: '速度变化 (%)', hlines: [{ y: 0, color: INK, width: 1.5 }], fmt: function (v) { return signed(v, 0) + '%'; }, empty: '没有带时间信息的轨迹' });
+  }
 
   // ======================= 两场对比 =======================
   function getMatch(a, b) {
@@ -720,8 +815,10 @@
     return out;
   }
 
-  renderers.compare = function () {
-    var list = timed(), i, j;
+  /** 「这一场」(A) 对「对照」(B)。结果另存一份到 state.cmpRes，第 04 行的大字答案用 */
+  function renderCompare() {
+    var list = timed(), i;
+    state.cmpRes = null;
     if (list.length < 2) {
       $('cmpEmpty').style.display = ''; $('cmpBody').style.display = 'none';
       $('cmpEmpty').innerHTML = '需要至少两条带时间信息的轨迹才能对比。';
@@ -729,31 +826,19 @@
     }
     $('cmpEmpty').style.display = 'none'; $('cmpBody').style.display = '';
 
-    // 不做两两匹配（那是 O(N²) 次轨迹匹配）。只比中心点：默认选中心点最近的一对；
-    // 选定 A 以后，B 的列表按中心点离 A 的远近排序，同一条路线的自然排在最前面。
+    // A 就是「这一场」。不做两两匹配（那是 O(N²) 次轨迹匹配）：对照的列表按中心点离 A 的远近排序，
+    // 同一条路线的自然排在最前面，默认取最近的那一场。
     function centerDist(p, q) { return TR.haversine(p.tr.center[0], p.tr.center[1], q.tr.center[0], q.tr.center[1]); }
     function ok(id) { var x = byId(id); return x && x.visible && x.tr.hasTime; }
-    if (state.cmpAuto || !ok(state.cmpA)) {
-      var best = null, d;
-      if (list.length <= 400) {   // 只是经纬度运算，几百条以内两两比一遍很快
-        for (i = 0; i < list.length; i++) for (j = i + 1; j < list.length; j++) {
-          d = centerDist(list[i], list[j]);
-          if (!best || d < best.d) best = { d: d, a: list[i], b: list[j] };
-        }
-      }
-      state.cmpA = best ? best.a.id : list[0].id;
-      state.cmpB = best ? best.b.id : null;
-      state.cmpAuto = false;
-    }
-    var A = fillCombo(combos.a, list, state.cmpA);
-    state.cmpA = A.id;
+    var A = focus();
+    if (!A || !A.tr.hasTime) A = list[list.length - 1];
     var others = list.filter(function (x) { return x !== A; }).map(function (x) { return { e: x, d: centerDist(A, x) }; });
     others.sort(function (p, q) { return p.d - q.d; });
     if (!ok(state.cmpB) || String(state.cmpB) === String(A.id)) state.cmpB = others[0].e.id;
     state.cmpB = combos.b.set(others.map(function (o) {
       return { id: o.e.id, name: o.e.name, sub: '中心相距 ' + (o.d < 9950 ? (o.d / 1000).toFixed(1) : (o.d / 1000).toFixed(0)) + ' km' };
     }), state.cmpB);
-    var B = byId(state.cmpB);
+    var B = byId(state.cmpB), colA = FOCUS_C, colB = OTHER_C;
     if (A === B) {
       $('cmpSummary').innerHTML = '请选两条不同的轨迹。';
       $('cmpSeg').style.display = 'none'; $('cmpRoute').style.display = 'none';
@@ -761,7 +846,8 @@
     }
     var mt = getMatch(A, B), match = mt.match, cs = TR.compareSegments(A.tr, B.tr, match);
     var covBA = getMatch(B, A).cov;
-    $('cmpSummary').innerHTML = '<b>' + esc(A.name) + '</b>（A）有 ' + (mt.cov * 100).toFixed(0) + '% 的路程和 <b>' + esc(B.name) + '</b>（B）重合，' +
+    state.cmpRes = { A: A, B: B, cov: mt.cov, covBA: covBA, cs: cs, sr: null };
+    $('cmpSummary').innerHTML = '这一场 <b>' + esc(A.name) + '</b>（A）有 ' + (mt.cov * 100).toFixed(0) + '% 的路程和对照 <b>' + esc(B.name) + '</b>（B）重合，' +
       'B 有 ' + (covBA * 100).toFixed(0) + '% 和 A 重合。';
     if (!cs.rows.length) {
       $('cmpSummary').innerHTML += ' 没有找到同方向、连续 400 米以上的公共路段，这两条路线没法逐段对比。';
@@ -788,7 +874,7 @@
       '%，只算移动时间 ' + (cs.movingOverall > 0 ? '慢 ' : '快 ') + Math.abs(cs.movingOverall * 100).toFixed(1) + '%。';
 
     var sg = segGapSeries(A.tr, B.tr, match, cs.rows), s1 = [], bx = [], ba = [], bb = [], la = [], lb = [];
-    for (i = 0; i < sg.length; i++) s1.push({ type: 'area', x: sg[i].x, y: sg[i].ele, color: '#999999', alpha: 0.28, axis: 'y2' });
+    for (i = 0; i < sg.length; i++) s1.push({ type: 'area', x: sg[i].x, y: sg[i].ele, color: '#b9ae98', alpha: 0.35, axis: 'y2' });
     for (i = 0; i < sg.length; i++) {
       s1.push({ type: 'line', x: sg[i].x, y: sg[i].gap, color: SEG_COLORS[i % SEG_COLORS.length], label: '段 ' + (i + 1), width: 2, fmt: function (v) { return signed(v, 1) + ' 分钟'; } });
       bx.push(i + 1); ba.push(cs.rows[i].mpA / 60); bb.push(cs.rows[i].mpB / 60);
@@ -796,14 +882,14 @@
     }
     TRChart.draw($('cSegGap'), {
       title: '沿公共路段的累计时间差（上升 = B 在掉时间）', height: 340, series: s1, xPad: 0,
-      xLabel: '公共路段累计距离 (公里)', yLabel: 'B 落后 A (分钟)', y2Label: '海拔 (米)', hlines: [{ y: 0, color: '#333' }],
+      xLabel: '公共路段累计距离 (公里)', yLabel: 'B 落后 A (分钟)', y2Label: '海拔 (米)', hlines: [{ y: 0, color: INK }],
       xFmt: function (v) { return v.toFixed(2) + ' km'; }
     });
     TRChart.draw($('cSegBar'), {
       title: '各段移动配速（越低越快）', height: 340, yZero: true,
       series: [
-        { type: 'bars', x: bx, y: ba, color: A.color, label: 'A ' + A.name, barWidth: 0.38, barOffset: -0.2, labels: la, fmt: function (v) { return TR.fmtPace(v * 60); } },
-        { type: 'bars', x: bx, y: bb, color: B.color === A.color ? '#555555' : B.color, label: 'B ' + B.name, barWidth: 0.38, barOffset: 0.2, labels: lb, fmt: function (v) { return TR.fmtPace(v * 60); } }
+        { type: 'bars', x: bx, y: ba, color: colA, label: 'A ' + A.name, barWidth: 0.38, barOffset: -0.2, labels: la, fmt: function (v) { return TR.fmtPace(v * 60); } },
+        { type: 'bars', x: bx, y: bb, color: colB, label: 'B ' + B.name, barWidth: 0.38, barOffset: 0.2, labels: lb, fmt: function (v) { return TR.fmtPace(v * 60); } }
       ],
       xLabel: '段', yLabel: '移动配速 (分钟/公里)', xTickFmt: function (v) { return Math.abs(v - Math.round(v)) < 1e-6 ? String(v) : ''; },
       xFmt: function (v) { return '段 ' + Math.round(v); }
@@ -822,6 +908,7 @@
       return;
     }
     var sr = TR.sameRoute(A.tr, B.tr, match, parseFloat($('selCk').value));
+    state.cmpRes.sr = sr;
     $('cmpRoute').style.display = '';
     if (!sr) {
       $('routeSummary').innerHTML = '找不到足够的检查点，无法做整条路线的对比。';
@@ -841,10 +928,10 @@
     TRChart.draw($('cRouteGap'), {
       title: '累计时间差（上升 = B 在掉时间；竖直台阶多半是 B 停下来了）', height: 340, xPad: 0,
       series: [
-        { type: 'area', x: ex, y: ey, color: '#999999', alpha: 0.28, axis: 'y2' },
-        { type: 'line', x: gx, y: gy, color: '#d62728', label: 'B 落后 A', width: 1.8, fmt: function (v) { return signed(v, 1) + ' 分钟'; } }
+        { type: 'area', x: ex, y: ey, color: '#b9ae98', alpha: 0.35, axis: 'y2' },
+        { type: 'line', x: gx, y: gy, color: OTHER_C, label: 'B 落后 A', width: 1.8, fmt: function (v) { return signed(v, 1) + ' 分钟'; } }
       ],
-      xLabel: '路线距离 (公里)', yLabel: 'B 落后 A (分钟)', y2Label: '海拔 (米)', hlines: [{ y: 0, color: '#333' }], xFmt: kmf
+      xLabel: '路线距离 (公里)', yLabel: 'B 落后 A (分钟)', y2Label: '海拔 (米)', hlines: [{ y: 0, color: INK }], xFmt: kmf
     });
     // 时间差出在哪种坡度上：同一小段路两场各用了多少移动时间，按这段路的坡度归档
     var at = sr.attr, dMov = at.movB - at.movA, dStop = at.stopB - at.stopA, ax = [], ay = [], al = [];
@@ -868,28 +955,27 @@
     TRChart.draw($('cAttr'), {
       title: 'B 比 A 多用（+）或少用（-）的时间', height: 300, xRange: [0.4, attrNames.length + 0.6], xTicks: ax, xTickFmt: attrName, xFmt: attrName,
       series: [
-        { type: 'bars', x: ax, y: ay.map(function (v) { return v > 0 ? v : null; }), color: '#d62728', label: 'B 更慢', barWidth: 0.6, labels: al, fmt: function (v) { return signed(v, 1) + ' 分钟'; } },
-        { type: 'bars', x: ax, y: ay.map(function (v) { return v > 0 ? null : v; }), color: '#2ca02c', label: 'B 更快', barWidth: 0.6, labels: al, fmt: function (v) { return signed(v, 1) + ' 分钟'; } }
+        { type: 'bars', x: ax, y: ay.map(function (v) { return v > 0 ? v : null; }), color: FOCUS_C, label: 'B 更慢', barWidth: 0.6, labels: al, fmt: function (v) { return signed(v, 1) + ' 分钟'; } },
+        { type: 'bars', x: ax, y: ay.map(function (v) { return v > 0 ? null : v; }), color: '#0e7d5a', label: 'B 更快', barWidth: 0.6, labels: al, fmt: function (v) { return signed(v, 1) + ' 分钟'; } }
       ],
-      yLabel: 'B - A (分钟)', hlines: [{ y: 0, color: '#14284b', width: 2 }]
+      yLabel: 'B - A (分钟)', hlines: [{ y: 0, color: INK, width: 1.5 }]
     });
     var pv = sr.paceB.slice().sort(function (a, b) { return a - b; });
     var pf = function (v) { return TR.fmtPace(v * 60) + ' /km'; };
     TRChart.draw($('cRoutePace'), {
-      title: '局部配速（前后各 250 米，越低越快；红色 = B 更慢，绿色 = B 更快）', height: 320, xPad: 0,
+      title: '局部配速（前后各 250 米，越低越快；浅红 = B 更慢，浅绿 = B 更快）', height: 320, xPad: 0,
       yRange: [0, Math.max(1, pv[Math.floor(pv.length * 0.97)] * 1.15)],
       series: [
-        { type: 'diff', x: sr.gridX, y: sr.paceA, y1: sr.paceB, colorPos: '#d62728', colorNeg: '#2ca02c' },
-        { type: 'line', x: sr.gridX, y: sr.paceA, color: A.color, label: 'A ' + A.name, width: 1.6, fmt: pf },
-        { type: 'line', x: sr.gridX, y: sr.paceB, color: B.color === A.color ? '#555555' : B.color, label: 'B ' + B.name, width: 1.6, fmt: pf }
+        { type: 'diff', x: sr.gridX, y: sr.paceA, y1: sr.paceB, colorPos: FOCUS_C, colorNeg: '#0e7d5a' },
+        { type: 'line', x: sr.gridX, y: sr.paceA, color: colA, label: 'A ' + A.name, width: 1.6, fmt: pf },
+        { type: 'line', x: sr.gridX, y: sr.paceB, color: colB, label: 'B ' + B.name, width: 1.6, fmt: pf }
       ],
       xLabel: '路线距离 (公里)', yLabel: '配速 (分钟/公里)', xFmt: kmf
     });
     // 沿路线的心率、步频、步幅：文件里有就画，没有就空着
-    var colB = B.color === A.color ? '#555555' : B.color;
     function pairChart(id, title, ya, yb, yLabel, unit, digits, what) {
       var ss = [], f = function (v) { return v.toFixed(digits) + unit; };
-      if (ya) ss.push({ type: 'line', x: sr.gridX, y: ya, color: A.color, label: 'A ' + A.name, width: 1.6, fmt: f });
+      if (ya) ss.push({ type: 'line', x: sr.gridX, y: ya, color: colA, label: 'A ' + A.name, width: 1.6, fmt: f });
       if (yb) ss.push({ type: 'line', x: sr.gridX, y: yb, color: colB, label: 'B ' + B.name, width: 1.6, fmt: f });
       TRChart.draw($(id), { title: title + (ya && !yb ? '（B 没有' + what + '数据）' : (!ya && yb ? '（A 没有' + what + '数据）' : '')), height: 260, xPad: 0, series: ss,
         xLabel: '路线距离 (公里)', yLabel: yLabel, xFmt: kmf, empty: '两条轨迹都没有' + what + '数据' });
@@ -910,22 +996,23 @@
         '<td class="' + (q.gap > 0 ? 'pos' : 'neg') + '">' + signed(q.gap / 60, 1) + ' 分</td><td>' + signed(q.cumGap / 60, 1) + ' 分</td>' + runCells(q.runA, q.runB) + '</tr>';
     }
     setTable('tCks', '每 ' + $('selCk').value + ' km 一个检查点：A ' + A.name + ' 对 B ' + B.name, hc);
-  };
+  }
 
-  // ======================= 停留 =======================
-  renderers.stops = function () {
+  // ======================= 01 停留 =======================
+  function renderStops() {
     var list = timed(), i, e;
     var h = '<tr><th class="l">轨迹</th><th>总耗时</th><th>全部停留</th><th>占比</th><th>60 秒以上的停留</th><th>合计</th><th>最长一次</th><th>最长一次的位置</th></tr>';
     for (i = 0; i < list.length; i++) {
       e = list[i];
       var st = e.tr.stats, sl = e.tr.stopList, sum = 0, mx = null, k;
       for (k = 0; k < sl.length; k++) { sum += sl[k].dur; if (!mx || sl[k].dur > mx.dur) mx = sl[k]; }
-      h += '<tr><td class="l">' + swatch(e) + '</td><td>' + TR.fmtHms(st.elapsed) + '</td><td>' + TR.fmtHms(st.elapsed - st.moving) + '</td>' +
+      h += '<tr' + (isFocus(e) ? ' class="focus"' : '') + '><td class="l">' + swatch(e) + '</td><td>' + TR.fmtHms(st.elapsed) + '</td><td>' + TR.fmtHms(st.elapsed - st.moving) + '</td>' +
         '<td>' + ((st.elapsed - st.moving) / st.elapsed * 100).toFixed(0) + '%</td><td>' + sl.length + ' 次</td><td>' + TR.fmtHms(sum) + '</td>' +
         '<td>' + (mx ? TR.fmtHms(mx.dur) : '--') + '</td><td>' + (mx ? '第 ' + mx.km.toFixed(1) + ' 公里，海拔 ' + mx.ele.toFixed(0) + ' m' : '--') + '</td></tr>';
     }
     setTable('tStopSum', '各场停留汇总', list.length ? h : '<tr><td class="l">没有带时间信息的轨迹</td></tr>');
-    e = fillCombo(combos.stop, list, combos.stop.value());
+    e = focus();
+    if (e && !e.tr.hasTime) e = null;
     if (!e) { $('tStops').innerHTML = ''; TRChart.draw($('cStops'), { series: [], height: 120 }); return; }
     var sl2 = e.tr.stopList, x = [], y = [], p = TR.profile(e.tr, false, 1500);
     var hh = '<tr><th>#</th><th>位置</th><th>海拔</th><th>发生在出发后</th><th>停留时长</th></tr>';
@@ -937,13 +1024,13 @@
     TRChart.draw($('cStops'), {
       title: e.name + '：在哪里停了多久', height: 320, xPad: 0, yZero: true,
       series: [
-        { type: 'area', x: p.x, y: p.y, color: '#999999', alpha: 0.28, axis: 'y2' },
-        { type: 'bars', x: x, y: y, color: e.color, label: '停留', barWidth: Math.max(0.06, e.tr.stats.dist / 1000 / 140), fmt: function (v) { return TR.fmtHms(v * 60); } }
+        { type: 'area', x: p.x, y: p.y, color: '#b9ae98', alpha: 0.35, axis: 'y2' },
+        { type: 'bars', x: x, y: y, color: STOP_C, label: '停留', barWidth: Math.max(0.06, e.tr.stats.dist / 1000 / 140), fmt: function (v) { return TR.fmtHms(v * 60); } }
       ],
       xRange: [0, e.tr.stats.dist / 1000], xLabel: '距离 (公里)', yLabel: '停留时长 (分钟)', y2Label: '海拔 (米)',
       xFmt: function (v) { return '第 ' + v.toFixed(2) + ' 公里附近'; }
     });
-  };
+  }
 
   // ======================= ITRA 估分 =======================
   function curveText(v) { return String(Math.round(v * 100) / 100); }
@@ -999,7 +1086,8 @@
     var it = state.itra, list = timed().filter(function (e) { return e.tr.hasEle; }), i;
     $('itraState').innerHTML = it.mode === 'cal' ? '已按一场比赛标定（' + esc(it.calCat) + ' 组' + (it.calEkm ? '，等效距离 ' + it.calEkm.toFixed(1) : '') + '），六档按同一比例调整过'
       : it.mode === 'manual' ? '手动改过的数字，误差按没标定算' : '默认值，没有标定';
-    fillCombo(combos.itra, list, combos.itra.value());
+    var f0 = focus();
+    fillCombo(combos.itra, list, combos.itra.value() !== null && byId(combos.itra.value()) ? combos.itra.value() : (f0 ? f0.id : null));
     var h = '<tr><th class="l">轨迹</th><th>日期</th><th>距离</th><th>爬升</th><th>等效距离</th><th>组别</th><th>总耗时</th><th>等效速度</th>' +
       '<th>1000 分的速度</th><th>估分</th><th>误差</th><th>区间</th><th class="l">备注</th></tr>';
     var xs = [], ys = [], lo = [], hi = [], names = [], races = [], maxEkm = 0;
@@ -1012,7 +1100,7 @@
       else if (it.mode === 'raw' && est.cat !== 'XS') remark.push('这个长度的默认速度是粗略的经验值，没有用实际分数验证过');
       if (e.tr.kind !== 'trk') remark.push('不是实际记录的轨迹，用时可能是预设的');
       var tip = sg.parts.map(function (p) { return p[0] + ' ±' + p[1].toFixed(0); }).join('，');
-      h += '<tr><td class="l">' + swatch(e) + '</td><td>' + dateStr(e.tr.startMs) + '</td><td>' + (e.tr.stats.dist / 1000).toFixed(2) + ' km</td>' +
+      h += '<tr' + (isFocus(e) ? ' class="focus"' : '') + '><td class="l">' + swatch(e) + '</td><td>' + dateStr(e.tr.startMs) + '</td><td>' + (e.tr.stats.dist / 1000).toFixed(2) + ' km</td>' +
         '<td>+' + e.tr.stats.gain.toFixed(0) + ' m</td><td>' + est.ekm.toFixed(1) + '</td><td>' + est.cat + '</td><td>' + TR.fmtHms(e.tr.stats.elapsed) + '</td>' +
         '<td>' + est.speed.toFixed(2) + ' ekm/h</td><td>' + est.v1000.toFixed(2) + ' ekm/h</td><td><b>' + score.toFixed(0) + '</b></td>' +
         '<td title="' + esc(tip) + '">' + (isCal ? '--' : '±' + sig.toFixed(0)) + '</td>' +
@@ -1025,8 +1113,8 @@
     TRChart.draw($('cItra'), {
       title: '估分（按时间先后排列，色带是误差范围）', height: 320, xPad: 0.04,
       series: list.length ? [
-        { type: 'band', x: xs, y: hi, y0: lo, color: '#35b8ee', alpha: 0.25 },
-        { type: 'line', x: xs, y: ys, color: '#14284b', label: '估分', width: 2, marker: true,
+        { type: 'band', x: xs, y: hi, y0: lo, color: OTHER_C, alpha: 0.16 },
+        { type: 'line', x: xs, y: ys, color: INK, label: '估分', width: 2, marker: true,
           fmt: function (v, k) { return v.toFixed(0) + (hi[k] > ys[k] ? ' ± ' + (hi[k] - ys[k]).toFixed(0) : '（实际分数）'); } }
       ] : [],
       xLabel: '按日期排序的第几场', yLabel: 'ITRA 表现分（估计）',
@@ -1040,18 +1128,19 @@
     TRChart.draw($('cItraCurve'), {
       title: '1000 分的等效速度随比赛长度的变化', height: 300,
       series: [
-        { type: 'line', x: cx, y: cy, color: '#35b8ee', label: '1000 分对应的等效速度', width: 2, fmt: function (v) { return v.toFixed(2) + ' ekm/h'; } },
-        { type: 'scatter', x: TR.ITRA_ANCHORS, y: it.curve, color: '#14284b', label: '六档的数字', r: 3.5, alpha: 1 }
+        { type: 'line', x: cx, y: cy, color: OTHER_C, label: '1000 分对应的等效速度', width: 2, fmt: function (v) { return v.toFixed(2) + ' ekm/h'; } },
+        { type: 'scatter', x: TR.ITRA_ANCHORS, y: it.curve, color: INK, label: '六档的数字', r: 3.5, alpha: 1 }
       ].concat(races),
       xRange: [0, xMax], xLabel: '等效距离 (ekm)', yLabel: '等效速度 (ekm/h)',
       xFmt: function (v) { return '等效距离 ' + v.toFixed(0); }
     });
   }
 
-  renderers.itra = function () {
+  /** 最下面那扇门里的输入框和状态：门开着时才需要 */
+  function renderItraPanel() {
     if (!state.itra.pending) fillCurveInputs();
     renderItra();
-  };
+  }
 
   function initItra() {
     var it = state.itra, h = '', i;
@@ -1105,23 +1194,37 @@
     : function (f) { return setTimeout(f, 16); };
   var caf = window.cancelAnimationFrame ? function (h) { window.cancelAnimationFrame(h); } : function (h) { clearTimeout(h); };
 
-  /** 回放看哪一场：下拉栏选的那条；没选或已经被去掉，就取第一条带时间的 */
+  /** 回放放的就是「这一场」；它没有时间时放不了 */
   function playEntry() {
-    var p = state.play, e = p.id !== null ? byId(p.id) : null;
-    if (e && !e.visible) e = null;
-    if (!e) { var t = timed(); e = t.length ? t[0] : null; }
-    if (e) p.id = e.id;
+    var e = focus();
+    if (e && !e.tr.hasTime) e = null;
+    state.play.id = e ? e.id : null;
     return e;
   }
 
-  /** 只有换了轨迹才需要重算的东西：抽稀后的路线、逐点的累计爬升、赛道条 */
+  /** 这一场的走势和掉速点（等效平路速度）。换算曲线变了才重算 */
+  function trendOf(e) {
+    var cost = costCurve(), key = (state.costKey || '') + '|' + e.id;
+    if (!cost || !e.tr.hasTime) return null;
+    if (e.tr._trendKey === key) return e.tr._trend;
+    var sm = e.tr.samples, fr = [], gap = [], j;
+    for (j = 0; j < sm.length; j++) { fr.push(sm[j][4]); gap.push(sm[j][1] * 3.6 / cost.f(sm[j][0])); }
+    e.tr._trend = TR.paceTrend(fr, gap); e.tr._trendKey = key;
+    return e.tr._trend;
+  }
+
+  /** 只有换了轨迹才需要重算的东西：抽稀后的路线、逐点的累计爬升、赛道条、外面的标注 */
   function playPrep(e) {
     var p = state.play, tr = e.tr;
     if (p.forId !== e.id) {
       p.forId = e.id; p.shape = TR.routeShape(tr, 900); p.gain = TR.gainPrefix(tr); p.frac = 0;
     }
     var key = e.id + '|' + (state.costKey || '') + '|' + tr.n;
-    if (p.binsKey !== key) { p.binsKey = key; p.strip = TR.fingerStrip(tr, costCurve(), 260); }
+    if (p.binsKey !== key) {
+      p.binsKey = key; p.strip = TR.fingerStrip(tr, costCurve(), 260);
+      var pt = trendOf(e);
+      p.items = TR.highlights(tr, { fadeAt: pt ? pt.fadeAt : null });
+    }
   }
 
   var PLAY_CELLS = [['pnD', '距离'], ['pnP', '配速'], ['pnE', '海拔'], ['pnG', '坡度'], ['pnH', '心率'], ['pnR', '已爬升']];
@@ -1133,23 +1236,30 @@
   }
 
   function buildNow() {
-    var h = '<div class="pn main"><span class="pn-k">用时</span><span class="pn-v" id="pnT">--</span></div>', i;
+    var h = '<div class="pn main"><span class="pn-k">游标处 · 出发后</span><span class="pn-v" id="pnT">--</span></div>', i;
     for (i = 0; i < PLAY_CELLS.length; i++) {
       h += '<div class="pn"><span class="pn-k">' + PLAY_CELLS[i][1] + '</span><span class="pn-v" id="' + PLAY_CELLS[i][0] + '">--</span></div>';
     }
     $('playNow').innerHTML = h;
   }
 
-  /** 左边的路线视图：3D（可以拖动）或俯视的平面形状。两边用同一个进度 */
+  /** 标注的编号在路线上的位置（里程进度） */
+  function routeMarks(e) {
+    var total = e.tr.stats.dist || 1, out = [], items = state.play.items || [], i;
+    for (i = 0; i < items.length; i++) out.push({ fr: items[i].km * 1000 / total, n: i + 1 });
+    return out;
+  }
+
+  /** 左边的路线视图：平面（带标注的编号）或立体（可以拖动）。两边用同一个进度 */
   function drawRouteView(e, dfrac) {
-    var p = state.play;
+    var p = state.play, H = Math.max(260, Math.min(360, Math.round(($('routeBox').clientWidth || 500) * 0.62)));
     if (p.view === '2d') {
       if (p.v3) { p.v3.destroy(); p.v3 = null; p.v3Key = ''; }
       $('cPlayRoute').style.cursor = 'default';
-      TRShow.route($('cPlayRoute'), { shape: p.shape, progress: dfrac, color: e.color, height: 300 });
+      TRShow.route($('cPlayRoute'), { shape: p.shape, progress: dfrac, color: FOCUS_C, height: H, marks: routeMarks(e) });
       return;
     }
-    if (!p.v3) p.v3 = TRShow3D($('cPlayRoute'), { height: 300, exag: p.exag });
+    if (!p.v3) p.v3 = TRShow3D($('cPlayRoute'), { height: H, exag: p.exag });
     var key = e.id + '|' + p.exag + '|' + (p.binsKey || '');
     if (p.v3Key !== key) {
       p.v3Key = key;
@@ -1188,17 +1298,17 @@
     if (p.strip) TRShow.strip($('cMapStrip'), { bins: p.strip.bins, total: p.strip.total, palette: RAMPS.slowfast, cursor: dfrac, height: 92, key: 'm|' + p.binsKey });
   }
 
-  /** 把光标处的读数写进右边那几格 */
-  function drawPlay() {
+  /** 画一帧：图版在视口附近时画路线、赛道条和游标处的读数；第一人称开着时带着地图走 */
+  function drawPlay(force) {
     var p = state.play, e = p.entry;
     if (!e) return;
     var tr = e.tr, at = TR.replayAt(tr, p.frac);
     if (!at) return;
     var total = tr.stats.dist, dfrac = total > 0 ? at.d / total : 0;
     if (state.map.fp) drawFollow(at, dfrac);
-    if (state.tab !== 'play') return;
+    if (!force && !nearView($('q0'), 0)) return;
     drawRouteView(e, dfrac);
-    TRShow.strip($('cPlayStrip'), { bins: p.strip.bins, total: p.strip.total, palette: RAMPS.slowfast, cursor: dfrac, height: 140, key: p.binsKey });
+    TRShow.plate($('cPlate'), { bins: p.strip.bins, total: p.strip.total, palette: RAMPS.slowfast, cursor: dfrac, height: 190, key: p.binsKey, items: p.items });
     var gi = Math.min(tr.n - 1, at.i + 1), g = p.gain[at.i] + (p.gain[gi] - p.gain[at.i]) * at.u;
     $('pnT').innerHTML = at.t === null ? '--' : fmtClock(at.t);
     $('pnD').innerHTML = (at.d / 1000).toFixed(2) + '<small>km</small>';
@@ -1213,10 +1323,10 @@
     var p = state.play;
     if (v && p.frac >= 1) p.frac = 0;
     p.playing = v; p.last = 0;
-    $('btnPlay').innerHTML = v ? '暂停' : '播放';
-    $('btnPlay').className = 'btn play-btn ' + (v ? 'on' : 'primary');
-    $('btnFpPlay').innerHTML = v ? '暂停' : '播放';
-    $('btnFpPlay').className = 'btn ' + (v ? 'on' : 'primary');
+    $('btnPlay').innerHTML = v ? '❚❚ 暂停' : '▶ 播放';
+    $('btnPlay').className = 'btn play-btn' + (v ? ' on' : '');
+    $('btnFpPlay').innerHTML = v ? '❚❚ 暂停' : '▶ 播放';
+    $('btnFpPlay').className = 'btn' + (v ? ' on' : '');
     if (v) p.raf = raf(tick); else if (p.raf) { caf(p.raf); p.raf = 0; }
   }
 
@@ -1227,9 +1337,12 @@
     var dt = (ts - p.last) / 1000;
     p.last = ts;
     if (dt > 0.25) dt = 0.25;                 // 切走再切回来时不要一下跳很远
-    // 速度按「每秒前进多少公里」算：最快 1 公里/秒
-    var km = p.entry ? Math.max(0.05, p.entry.tr.stats.dist / 1000) : 1;
-    p.frac += dt * Math.min(1, p.speed) / km;
+    // 第一人称按「每秒前进多少公里」走（最快 1 公里/秒），长短不同的比赛镜头移动一样快，不晕；
+    // 图版上的回放只是看游标走一遍，按「整场多少秒播完」走
+    if (state.map.fp) {
+      var km = p.entry ? Math.max(0.05, p.entry.tr.stats.dist / 1000) : 1;
+      p.frac += dt * Math.min(1, p.speed) / km;
+    } else p.frac += dt / Math.max(1, p.dur);
     if (p.frac >= 1) {
       if (p.loop) p.frac -= 1;
       else { p.frac = 1; drawPlay(); setPlaying(false); return; }
@@ -1238,20 +1351,82 @@
     if (p.playing) p.raf = raf(tick);
   }
 
-  renderers.play = function () {
-    var e = playEntry(), p = state.play;
-    if (combos.play) combos.play.set(trackItems(timed()), e ? e.id : null);
-    if (!e) {
+  /** 千位加逗号：2410 → 2,410 */
+  function thou(v) { var s = String(Math.round(v)); return s.replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+
+  /** 这一场的 ITRA 估分（标定过的那场直接用实际分数）。没有时间或海拔时返回 null */
+  function itraOf(e) {
+    var it = state.itra;
+    if (!e.tr.hasTime || !e.tr.hasEle) return null;
+    var est = TR.itraEstimate(e.tr, it.curve), mode = it.mode !== 'cal' ? 'raw' : (est.cat === it.calCat ? 'same' : 'other');
+    var isCal = it.mode === 'cal' && e.id === it.calId;
+    return { est: est, score: isCal ? it.calScore : est.score, sig: isCal ? 0 : TR.itraSigma(est, mode).total };
+  }
+
+  /** 答案栏：这一场的成绩。特大号的是完赛用时（没有时间的轨迹是距离） */
+  function renderAnswer(e) {
+    var tr = e.tr, st = tr.stats, km = st.dist / 1000, l = focusList(), i = l.indexOf(e), o = [], sub = [];
+    combos.focus.set(trackItems(l), e.id);
+    $('btnPrev').disabled = i <= 0;
+    $('btnNext').disabled = i < 0 || i >= l.length - 1;
+    $('focusDate').innerHTML = tr.startMs !== null ? dateStr(tr.startMs) + ' ' + timeStr(tr.startMs) : '';
+    sub.push(km.toFixed(2) + ' km');
+    if (st.gain !== null) sub.push('爬升 +' + thou(st.gain) + ' m');
+    if (st.eleMax !== null) sub.push('最高 ' + thou(st.eleMax) + ' m');
+    function cell(k, v, u) { o.push('<div><dt>' + k + '</dt><dd>' + v + (u ? '<small>' + u + '</small>' : '') + '</dd></div>'); }
+    if (st.elapsed !== null) {
+      $('aKey').innerHTML = '完赛用时';
+      $('aBig').innerHTML = fmtClock(st.elapsed);
+      if (st.gain !== null) cell('等效配速', TR.fmtPace(st.elapsed / (km + st.gain / 100)), '/ekm');
+      var ir = itraOf(e);
+      if (ir) cell('ITRA 估分', ir.score.toFixed(0), ir.sig ? '±' + ir.sig.toFixed(0) : '实际');
+      cell('移动时间', TR.fmtHms(st.moving));
+      cell('停留', TR.fmtHms(st.elapsed - st.moving), ((st.elapsed - st.moving) / st.elapsed * 100).toFixed(0) + '%');
+      if (st.hrAvg) cell('平均心率', st.hrAvg.toFixed(0), 'bpm');
+      $('aNote').innerHTML = (ir ? '等效距离 <b>' + ir.est.ekm.toFixed(1) + '</b>，ITRA 的 <b>' + ir.est.cat + '</b> 组。' : '') +
+        (tr.kind !== 'trk' ? '这不是实际记录的轨迹，用时可能是预设的。' : '') +
+        '<br><button type="button" class="link" data-act="share">生成分享图</button>';
+    } else {
+      $('aKey').innerHTML = '距离';
+      $('aBig').innerHTML = km.toFixed(2);
+      sub.shift();
+      $('aNote').innerHTML = '这条轨迹没有时间，只能看路线和海拔：回放、配速和比较都需要时间。';
+    }
+    $('aSub').innerHTML = sub.join(' · ');
+    $('aOthers').innerHTML = o.join('');
+  }
+
+  /** 赛道条下面的图例：颜色怎么读，以及摆不进标注的那几条 */
+  function renderPlateKey() {
+    var c = $('cPlate')._callouts, items = state.play.items || [], h = '', i, k;
+    var ramp = '';
+    for (k = 0; k < RAMPS.slowfast.length; k += 3) ramp += '<u style="background:' + RAMPS.slowfast[k] + '"></u>';
+    h += '<li><span>颜色：比这一场自己的中位水平<b>慢</b><span class="ramp">' + ramp + '</span><b>快</b>（坡度已换算掉）；浅灰 = 停留，基线下的短条 = 停过的地方</span></li>';
+    if (c) for (i = 0; i < c.dropped.length; i++) {
+      var it = items[c.dropped[i].n - 1];
+      if (it) h += '<li><i>' + c.dropped[i].n + '</i><span><b>' + esc(it.term) + '</b> ' + esc(it.value) + '（第 ' + it.km.toFixed(1) + ' 公里）</span></li>';
+    }
+    $('plateKey').innerHTML = h;
+  }
+
+  renderers.q0 = function () {
+    var e = focus(), p = state.play;
+    if (!e) return;
+    renderAnswer(e);
+    var pe = playEntry();
+    if (!pe) {
       if (p.v3) { p.v3.destroy(); p.v3 = null; p.v3Key = ''; }
-      $('playNow').innerHTML = '<div class="empty">没有带时间的轨迹。回放需要文件里记了时间，事先规划的路线放不了。</div>';
+      p.entry = null;
+      $('playNow').innerHTML = '<div class="empty">这一场没有时间，放不了回放。</div>';
       $('btnPlay').disabled = true;
       return;
     }
     $('btnPlay').disabled = false;
-    p.entry = e;
-    playPrep(e);
+    p.entry = pe;
+    playPrep(pe);
     buildNow();
-    drawPlay();
+    drawPlay(true);
+    renderPlateKey();
   };
 
   /** 分享图：这一场画成一张 1080×1350 的 PNG */
@@ -1425,7 +1600,7 @@
     box.className = 'mapbox off';
     box.innerHTML = '地图还没打开。点上面的「打开 2D 地图」或「打开 3D 地图」。';
     $('btnMapOff').style.display = 'none'; $('bar3d').style.display = 'none'; $('lblKm').style.display = '';
-    $('btn2d').className = 'btn primary'; $('btn3d').className = 'btn primary';
+    $('btn2d').className = 'btn'; $('btn3d').className = 'btn';
     $('mapLegend').innerHTML = '';
   }
 
@@ -1451,8 +1626,8 @@
   /** 第一人称的几个控件：只在 3D 地图打开、并且进入第一人称时出现 */
   function syncFpUi() {
     var m = state.map, on = !!m.fp, p = state.play;
-    $('btnFp').className = 'btn' + (on ? ' on' : '');
-    $('btnFp').innerHTML = on ? '退出第一人称' : '第一人称回放';
+    $('btnFp').className = 'btn' + (on ? ' on' : ' ghost');
+    $('btnFp').innerHTML = on ? '退出第一人称' : '第一人称回放（实验功能）';
     $('btnFpPlay').style.display = on ? '' : 'none';
     $('lblFpDur').style.display = on ? '' : 'none';
     $('mapStripBox').style.display = on ? '' : 'none';
@@ -1461,8 +1636,8 @@
     $('lblFpEye').style.display = on ? '' : 'none';
     $('tip3d').style.display = on ? 'none' : '';
     if (on) { combos.fp.set(trackItems(timed()), state.play.id); eyeShown = -1; showEye(state.play.eyeH || 1.7); }
-    $('btnFpPlay').innerHTML = p.playing ? '暂停' : '播放';
-    $('btnFpPlay').className = 'btn ' + (p.playing ? 'on' : 'primary');
+    $('btnFpPlay').innerHTML = p.playing ? '❚❚ 暂停' : '▶ 播放';
+    $('btnFpPlay').className = 'btn' + (p.playing ? ' on' : '');
     $('selSpeed2').value = String(p.speed);
   }
 
@@ -1475,6 +1650,7 @@
       state.play.entry = e;
       state.play.id = e.id;
       state.play.fpLast = 0; state.play.fpPath = null; state.play.fpCam = null;
+      state.play.frac = 0;
       m.fpId = e.id;
       playPrep(e);
       if (m.obj && m.obj.setEyeH) m.obj.setEyeH(state.play.eyeH);
@@ -1498,7 +1674,7 @@
     box.className = 'mapbox'; box.innerHTML = '';
     m.mode = mode;
     $('btnMapOff').style.display = ''; $('bar3d').style.display = mode === '3d' ? '' : 'none'; $('lblKm').style.display = mode === '3d' ? 'none' : '';
-    $('btn2d').className = 'btn ' + (mode === '2d' ? 'on' : 'primary'); $('btn3d').className = 'btn ' + (mode === '3d' ? 'on' : 'primary');
+    $('btn2d').className = 'btn' + (mode === '2d' ? ' on' : ''); $('btn3d').className = 'btn' + (mode === '3d' ? ' on' : '');
     $('btnFp').style.display = mode === '3d' ? '' : 'none';
     if (mode !== '3d' && m.fp) { m.fp = false; setPlaying(false); }
     if (mode === '3d') {
@@ -1536,7 +1712,15 @@
     if (m.fp) drawPlay();
   }
 
-  renderers.map = function () { if (!state.map.obj) closeMap(); };
+  renderers.q5 = function () {
+    if (!state.map.obj) closeMap();
+    var e = focus(), st = e ? e.tr.stats : null;
+    if (!e || st.eleMin === null) { $('a5').innerHTML = ''; $('s5').innerHTML = ''; return; }
+    $('a5').innerHTML = '<span class="u">这一场的海拔</span><span class="n">' + thou(st.eleMin) + '<small>–</small>' + thou(st.eleMax) + '<small>m</small></span>' +
+      '<span class="u2">起点 ' + thou(e.tr.smooth[0]) + ' m，终点 ' + thou(e.tr.smooth[e.tr.n - 1]) + ' m</span>';
+    var n = vis().length;
+    $('s5').innerHTML = '地图上画的是勾选的 ' + n + ' 场' + (n > 1 ? '，用「着色」看哪里快、哪里慢' : '') + '。<span>想看「这一场」在山上怎么跑过去，打开 3D 地图后点「第一人称回放」（实验功能）。</span>';
+  };
 
   function initMap() {
     var m = state.map, h = '', group = null, i;
@@ -1553,13 +1737,12 @@
     $('btn3d').onclick = function () { openMap('3d'); };
     $('btnMapOff').onclick = closeMap;
     $('btnFp').onclick = toggleFp;
+    // 第一人称放哪一场：就是「这一场」，在这里换也是换整页的「这一场」
     combos.fp = Combo($('selFp'), function (id) {
       var e = byId(id);
       if (!e) return;
-      state.play.id = id; state.play.forId = null; state.play.frac = 0;
-      state.play.entry = e; state.map.fpId = id;
+      setFocus(id);
       playPrep(e);
-      syncMap();
       drawPlay();
     });
     $('rngEye').oninput = function () {
@@ -1569,7 +1752,7 @@
       eyeShown = -1; showEye(h);
     };
     $('btnFpPlay').onclick = function () { setPlaying(!state.play.playing); };
-    $('selSpeed2').onchange = function () { state.play.speed = parseFloat(this.value) || 0.2; $('selSpeed').value = this.value; };
+    $('selSpeed2').onchange = function () { state.play.speed = parseFloat(this.value) || 0.2; };
     $('selSrc').onchange = function () {
       m.src = this.value;
       try { window.localStorage.setItem('tr.src', m.src); } catch (e) { /* 忽略 */ }
@@ -1594,8 +1777,113 @@
     syncFpUi();
   }
 
+  // ======================= 每一行的大字答案 =======================
+  /** 01 时间都花在哪：一根按比例分开的色条（上坡、平路、下坡、停留），大字是最慢的一公里 */
+  function renderTimeAnswer() {
+    var e = focus(), sh = e ? TR.timeShares(e.tr) : null, i;
+    if (!sh) {
+      $('timeShare').innerHTML = ''; $('a1').innerHTML = '';
+      $('s1').innerHTML = e ? '这一场没有时间，算不出时间花在哪。' : '';
+      return;
+    }
+    var col = { up: TERR_COL[0], flat: TERR_COL[1], down: TERR_COL[2], move: TERR_COL[1], stop: STOP_C }, bar = '', lab = '';
+    for (i = 0; i < sh.length; i++) {
+      bar += '<div style="width:' + (sh[i].frac * 100).toFixed(2) + '%;background:' + col[sh[i].key] + '">' + (sh[i].frac >= 0.09 ? Math.round(sh[i].frac * 100) + '%' : '') + '</div>';
+      lab += '<span><i style="background:' + col[sh[i].key] + '"></i>' + sh[i].name + '<b>' + TR.fmtHms(sh[i].t) + '</b></span>';
+    }
+    $('timeShare').innerHTML = '<div class="bar4">' + bar + '</div><div class="lab">' + lab + '</div>';
+    var sp = e.tr.splits || (e.tr.splits = TR.splits(e.tr)), full = sp.filter(function (r) { return r.d >= 0.5; });
+    full.sort(function (a, b) { return b.pace - a.pace; });
+    if (full.length < 3) { $('a1').innerHTML = ''; $('s1').innerHTML = ''; return; }
+    var s = full[0], kmNo = function (r) { return Math.ceil(r.endKm - r.d / 2); };
+    $('a1').innerHTML = '<span class="u">最慢的一公里</span><span class="n">第 ' + kmNo(s) + '<small>公里</small></span>' +
+      '<span class="u2">' + TR.fmtPace(s.pace) + ' /km · 爬升 +' + s.gain.toFixed(0) + ' m · 下降 -' + s.loss.toFixed(0) + ' m</span>';
+    var top = full.slice(0, 3), tt = 0, gg = 0, sl = e.tr.stopList, sum = 0, mx = null;
+    for (i = 0; i < top.length; i++) { tt += top[i].t; gg += top[i].gain; }
+    for (i = 0; i < sl.length; i++) { sum += sl[i].dur; if (!mx || sl[i].dur > mx.dur) mx = sl[i]; }
+    $('s1').innerHTML = '最慢的三公里是第 ' + top.map(kmNo).sort(function (a, b) { return a - b; }).join('、') + ' 公里，合计 ' + TR.fmtHms(tt) + '，爬升 +' + gg.toFixed(0) + ' m。' +
+      '<span>' + (sl.length ? '60 秒以上的停留 ' + sl.length + ' 次，共 ' + TR.fmtHms(sum) + '；最长一次在第 ' + mx.km.toFixed(1) + ' 公里，停了 ' + TR.fmtHms(mx.dur) + '。' : '没有 60 秒以上的停留。') + '</span>';
+  }
+
+  /** 02 后程掉速了吗：大字是全程走势（等效平路速度，终点比起点） */
+  function renderGapAnswer() {
+    var e = focus(), pt = e ? trendOf(e) : null;
+    if (!pt || pt.change === null) {
+      $('a2').innerHTML = ''; $('s2').innerHTML = e && e.tr.hasTime ? '样本太少，算不出走势。' : '这一场没有时间，算不出走势。';
+      return;
+    }
+    var c = pt.change * 100, word = c <= -3 ? '后程慢了' : (c >= 3 ? '后程反而更快' : '前后差不多');
+    $('a2').innerHTML = '<span class="u">' + word + '</span><span class="n">' + (c > 0 ? '+' : (c < 0 ? '−' : '')) + Math.abs(c).toFixed(0) + '<small>%</small></span>' +
+      '<span class="u2">全程走势：把坡度换算掉以后，终点比起点</span>';
+    var half = TR.fadeByGrade(e.tr.samples).all, s = pt.fadeAt === null ? '没有一路慢到底的掉速点。'
+      : '掉速点在第 ' + (pt.fadeAt * e.tr.stats.dist / 1000).toFixed(1) + ' 公里（全程的 ' + (pt.fadeAt * 100).toFixed(0) + '%），从这里起一直慢 12% 以上。';
+    if (half.ratio !== null) s += '<span>同一种坡度上，后半程比前半程' + (half.ratio < 1 ? '慢 ' : '快 ') + Math.abs((half.ratio - 1) * 100).toFixed(0) + '%（' + kmh(half.v1) + ' → ' + kmh(half.v2) + ' km/h）。</span>';
+    $('s2').innerHTML = s;
+  }
+
+  /** 03 上坡强还是下坡强：大字是上坡爬升速率，下面一格一格是各坡度档的配速 */
+  function renderGradeAnswer() {
+    var e = focus(), bs = e && e.tr.hasTime ? e.tr.bs : null, k;
+    if (!bs || !e.tr.hasEle) { $('a3').innerHTML = ''; $('gradeBand').innerHTML = ''; $('s3').innerHTML = e ? '这一场没有时间或海拔，看不出上下坡。' : ''; return; }
+    $('a3').innerHTML = '<span class="u">上坡爬升速率</span><span class="n">' + dash(bs.vam, function (v) { return thou(v); }) + '<small>m/h</small></span>' +
+      '<span class="n2">' + dash(bs.downPace, TR.fmtPace) + '<small style="font-size:14px"> /km</small></span><span class="u2">下坡配速（坡度低于 -5% 的移动路段）</span>';
+    var GC = ['#2f6f8e', '#6aa0b5', '#8f8571', '#d0864a', '#b4541a'], h = '';
+    for (k = 0; k < TR.BUCKETS.length; k++) {
+      var pc = bs.buckets[k].pace;
+      h += pc ? '<div style="background:' + GC[k] + '"><span class="h">' + BAND_SHORT[k] + '</span><span class="p">' + TR.fmtPace(pc) + '</span></div>'
+        : '<div class="none"><span class="h">' + BAND_SHORT[k] + '</span><span class="p">--</span></div>';
+    }
+    $('gradeBand').innerHTML = h;
+    // 和别的几场比：上坡按爬升速率、下坡按配速各排一个名次
+    var list = timed().filter(function (x) { return x.tr.hasEle; }), up = [], dn = [];
+    for (k = 0; k < list.length; k++) { if (list[k].tr.bs.vam) up.push(list[k]); if (list[k].tr.bs.downPace) dn.push(list[k]); }
+    up.sort(function (a, b) { return b.tr.bs.vam - a.tr.bs.vam; });
+    dn.sort(function (a, b) { return a.tr.bs.downPace - b.tr.bs.downPace; });
+    var ru = up.indexOf(e) + 1, rd = dn.indexOf(e) + 1, s;
+    if (list.length < 2 || !ru || !rd) s = '只有这一场，没法和别的比。';
+    else {
+      var fu = ru / up.length, fd = rd / dn.length;
+      s = (Math.abs(fu - fd) < 0.2 ? '和别的几场比，上坡下坡差不多。' : (fu < fd ? '和别的几场比，这一场上坡更强。' : '和别的几场比，这一场下坡更强。')) +
+        '<span>上坡爬升速率在 ' + up.length + ' 场里排第 ' + ru + '，下坡配速排第 ' + rd + '。</span>';
+    }
+    var ts = TR.terrainSegs(e.tr);
+    if (ts && ts.mov) s += '<span>上坡占路程的 ' + (ts.sum[0].d / ts.d * 100).toFixed(0) + '%，却占了移动时间的 ' + (ts.sum[0].mov / ts.mov * 100).toFixed(0) + '%。</span>';
+    $('s3').innerHTML = s;
+  }
+
+  /** 04 和别的几场比：大字是和「对照」在公共路段上的快慢 */
+  function renderCompareAnswer() {
+    var r = state.cmpRes, e = focus(), s = '';
+    if (!e) return;
+    if (timed().length < 2) { $('a4').innerHTML = ''; $('s4').innerHTML = '只有一场带时间的轨迹，没有可以比的。再载入几场就有了。'; return; }
+    if (r && r.cs.rows.length) {
+      var o = r.cs.overall * 100, t = r.cs.tot;
+      $('a4').innerHTML = '<span class="u">这一场比对照' + (o > 0 ? '快' : '慢') + '</span><span class="n">' + Math.abs(o).toFixed(1) + '<small>%</small></span>' +
+        '<span class="u2">公共路段 ' + (t.dA / 1000).toFixed(1) + ' km，按总用时；只算移动时间' + (r.cs.movingOverall > 0 ? '快 ' : '慢 ') + Math.abs(r.cs.movingOverall * 100).toFixed(1) + '%</span>';
+      if (r.sr) {
+        var d = r.sr.totB - r.sr.totA;
+        s = '同一条路线上，对照用了 ' + TR.fmtHms(r.sr.totB) + '，这一场 ' + TR.fmtHms(r.sr.totA) + '，' + (d > 0 ? '快了 ' : '慢了 ') + TR.fmtHms(Math.abs(d)) + '。';
+      } else s = '两条路线只有一部分重合（' + (r.cov * 100).toFixed(0) + '%），比的是重合的那几段。';
+    } else {
+      $('a4').innerHTML = '';
+      s = r ? '和对照「' + esc(r.B.name) + '」没有公共路段，换一个对照试试。' : '';
+    }
+    var list = timed().filter(function (x) { return x.tr.hasEle; }), sc = [], k, mine = itraOf(e);
+    for (k = 0; k < list.length; k++) { var ir = itraOf(list[k]); if (ir) sc.push(ir.score); }
+    if (mine && sc.length > 1) {
+      sc.sort(function (a, b) { return b - a; });
+      s += '<span>ITRA 估分 ' + mine.score.toFixed(0) + '，在 ' + sc.length + ' 场里排第 ' + (sc.indexOf(mine.score) + 1) + '。</span>';
+    }
+    $('s4').innerHTML = s;
+  }
+
+  renderers.q1 = function () { renderTimeAnswer(); renderSplits(); renderStops(); };
+  renderers.q2 = function () { renderGapAnswer(); renderGap(); renderProfile(); };
+  renderers.q3 = function () { renderGradeAnswer(); renderGrade(); renderTerrain(); };
+  renderers.q4 = function () { renderCompare(); renderOverview(); renderItra(); renderCompareAnswer(); };
+
   // ======================= 启动 =======================
-  /** 点或拖动赛道条跳到任意位置。回放面板和地图下的那条用的是同一套 */
+  /** 点或拖动赛道条跳到任意位置。图版和地图下的那条用的是同一套 */
   function bindStripSeek(canvas) {
     var dragging = false;
     function seek(ev) {
@@ -1620,33 +1908,39 @@
     }, { passive: false });
   }
 
-  function initPlay() {
-    var p = state.play;
+  function setView(v) {
+    var p = state.play, bs = document.querySelectorAll('.seg button'), i;
+    p.view = v;
+    for (i = 0; i < bs.length; i++) bs[i].className = bs[i].getAttribute('data-view') === v ? 'on' : '';
+    $('lblExag').style.display = v === '3d' ? '' : 'none';
+    $('btnViewReset').style.display = v === '3d' ? '' : 'none';
+    drawPlay(true);
+  }
 
+  function initPlay() {
+    var p = state.play, i;
     $('btnPlay').onclick = function () { setPlaying(!p.playing); };
-    $('selSpeed').onchange = function () { p.speed = parseFloat(this.value) || 0.2; $('selSpeed2').value = this.value; };
+    $('selDur').onchange = function () { p.dur = parseFloat(this.value) || 20; };
     $('chkLoop').onchange = function () { p.loop = this.checked; };
     $('btnShare').onclick = shareCard;
-    $('selView').onchange = function () {
-      p.view = this.value;
-      $('lblExag').style.display = p.view === '3d' ? '' : 'none';
-      $('btnViewReset').style.display = p.view === '3d' ? '' : 'none';
-      drawPlay();
-    };
+    var segs = document.querySelectorAll('.seg button');
+    for (i = 0; i < segs.length; i++) segs[i].onclick = function () { setView(this.getAttribute('data-view')); };
+    $('lblExag').style.display = 'none'; $('btnViewReset').style.display = 'none';
     $('selExag').onchange = function () {
       p.exag = parseFloat(this.value) || 2.5;
       if (p.v3) p.v3.setExag(p.exag);
       p.v3Key = '';
-      drawPlay();
+      drawPlay(true);
     };
     $('btnViewReset').onclick = function () { if (p.v3) p.v3.reset(); };
-    bindStripSeek($('cPlayStrip'));
+    bindStripSeek($('cPlate'));
 
-    // 空格键暂停和继续；在输入框里打字时不拦
+    // 空格键播放和暂停：图版在视口里、或者第一人称开着的时候才拦；在输入框、按钮上不拦
     document.addEventListener('keydown', function (ev) {
-      if (state.tab !== 'play' || !state.tracks.length) return;
+      if (!state.tracks.length || !p.entry) return;
+      if (!(state.map.fp || nearView($('q0'), -120))) return;
       var tag = ev.target && ev.target.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
       if (ev.key === ' ' || ev.key === 'Spacebar' || ev.code === 'Space') {
         ev.preventDefault(); setPlaying(!p.playing);
       }
@@ -1654,60 +1948,63 @@
   }
 
   function init() {
-    var h = '', i, timer = 0;
-    for (i = 0; i < TABS.length; i++) h += '<button type="button" data-tab="' + TABS[i][0] + '"><span>' + TABS[i][1] + '</span></button>';
-    $('nav').innerHTML = h;
-    // 导航栏的图标直接复制教程里那九张卡片的图标，两处永远一致；「使用教程」自己没有卡片，单独画一个
-    var tmp = document.createElement('div'), btns = $('nav').getElementsByTagName('button'), ico, card;
-    tmp.innerHTML = '<svg class="pic" viewBox="0 0 48 48" aria-hidden="true" focusable="false"><circle class="y" cx="24" cy="24" r="19"/>' +
-      '<path d="M18 19a6 6 0 1 1 9.5 4.8c-2.2 1.4-3.5 2.6-3.5 5.2"/><circle class="v" cx="24" cy="35.5" r="1.5"/></svg>';
-    for (i = 0; i < btns.length; i++) {
-      card = document.querySelector('#p-help .card[data-go="' + TABS[i][0] + '"] svg');
-      ico = card ? card.cloneNode(true) : (TABS[i][0] === 'help' ? tmp.firstChild : null);
-      if (!ico) continue;
-      ico.setAttribute('width', '24'); ico.setAttribute('height', '24');
-      btns[i].insertBefore(ico, btns[i].firstChild);
+    var h = '', i, timer = 0, ticking = false;
+    for (i = 0; i < SECS.length; i++) {
+      h += '<a href="#' + SECS[i][0] + '" data-go="' + SECS[i][0] + '" title="' + SECS[i][1] + '"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true" focusable="false">' +
+        ICONS[SECS[i][0]] + '</svg><em>' + SECS[i][2] + '</em><span>' + SECS[i][1] + '</span></a>';
     }
-    $('nav').addEventListener('click', function (ev) {
-      var nd = ev.target, t = null;
-      while (nd && nd !== this && !(t = nd.getAttribute('data-tab'))) nd = nd.parentNode;
-      if (t) showTab(t);
-    });    // 教程里的卡片和「看使用教程」按钮：带 data-go 的元素点一下就切到对应的标签
-    $('panels').addEventListener('click', function (ev) {
-      var nd = ev.target, go = null;
-      while (nd && nd !== this && !(go = nd.getAttribute('data-go'))) nd = nd.parentNode;
-      if (!go) return;
-      showTab(go);
-      var top = $('nav').getBoundingClientRect().top;
-      if (top < 0) window.scrollBy(0, top - 8);   // 从教程下方点过去时，把新标签的开头滚回视野里
+    $('thumb').innerHTML = h;
+    // 带 data-go 的东西（拇指索引、使用说明里的问题列表）点一下就跳过去；折起来的凭据、四扇门、分享图的链接也在这里接
+    document.addEventListener('click', function (ev) {
+      var nd = ev.target, go2 = null, fold = null, door = null, act = null;
+      while (nd && nd !== document && nd.getAttribute) {
+        go2 = go2 || nd.getAttribute('data-go');
+        fold = fold || (nd.className === 'fold' ? nd : null);
+        door = door || nd.getAttribute('data-door');
+        act = act || nd.getAttribute('data-act');
+        nd = nd.parentNode;
+      }
+      if (go2) { ev.preventDefault(); if (state.tracks.length) go(go2); return; }
+      if (fold) { toggleFold(fold); return; }
+      if (door) { openDoor(door); return; }
+      if (act === 'share') shareCard();
     });
-    combos.split = Combo($('selSplit'), function () { renderers.splits(); });
-    combos.stop = Combo($('selStop'), function () { renderers.stops(); });
-    combos.terr = Combo($('selTerr'), function () { renderers.terrain(); });
-    combos.base = Combo($('selBase'), function (id) { state.baseId = id; renderers.overview(); });
-    // 换了 A，B 就改成离新的 A 最近的那条（原来的 B 多半和新的 A 不是一条路线）
-    combos.a = Combo($('selA'), function (id) { state.cmpA = id; state.cmpB = null; renderers.compare(); });
-    combos.b = Combo($('selB'), function (id) { state.cmpB = id; renderers.compare(); });
+    $('btnTracks').onclick = function () { openDoor('dTracks', true); go('doors'); };
+    $('btnHelp').onclick = function () {
+      openDoor('dHelp', true);
+      var g = $('guide');
+      window.scrollTo(0, g.getBoundingClientRect().top + (window.pageYOffset || 0) - 46);
+    };
+    $('btnPrev').onclick = function () { stepFocus(-1); };
+    $('btnNext').onclick = function () { stepFocus(1); };
+    combos.focus = Combo($('selFocus'), function (id) { setFocus(id); });
+    combos.base = Combo($('selBase'), function (id) { state.baseId = id; renderOverview(); });
+    combos.b = Combo($('selB'), function (id) { state.cmpB = id; renderCompare(); renderCompareAnswer(); });
     combos.region = Combo($('selRegion'), function (id) { state.map.region = id; syncMap(); });
     combos.itra = Combo($('selItra'), function () {});
-    combos.play = Combo($('selPlay'), function (id) { state.play.id = id; state.play.forId = null; renderers.play(); });
     initPlay();
     initInput(); initTrackTable(); initMap(); initItra();
-    $('selX').onchange = function () { renderers.profile(); };
-    $('selCk').onchange = function () { renderers.compare(); };
+    $('selX').onchange = function () { renderProfile(); };
+    $('selCk').onchange = function () { renderCompare(); renderCompareAnswer(); };
+    // 滚动：把滚到附近的节画出来，拇指索引跟着换。一帧最多做一次
+    window.addEventListener('scroll', function () {
+      if (ticking) return;
+      ticking = true;
+      raf(function () { ticking = false; renderVisible(); syncThumb(); });
+    });
     // 窗口大小变了，图表要按新宽度重画
     window.addEventListener('resize', function () {
       clearTimeout(timer);
       timer = setTimeout(function () {
         if (!state.tracks.length) return;
-        for (var k = 0; k < TABS.length; k++) state.dirty[TABS[k][0]] = true;
-        if (state.tab !== 'map') { state.dirty[state.tab] = false; renderers[state.tab](); }
+        markAll(); renderVisible(); syncThumb();
       }, 150);
     });
     refresh();
   }
 
-  window.TRApp = { state: state, combos: combos, addFiles: addFiles, showTab: showTab, openMap: openMap, closeMap: closeMap,
+  window.TRApp = { state: state, combos: combos, addFiles: addFiles, go: go, setFocus: setFocus, focus: focus, openDoor: openDoor,
+    renderSec: renderSec, setView: setView, openMap: openMap, closeMap: closeMap,
     cardCanvas: function () { var e = playEntry(); if (!e) return null; playPrep(e); return buildCard(e); } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

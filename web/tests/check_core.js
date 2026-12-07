@@ -714,6 +714,47 @@ console.log('11. 爬坡耐力、上下坡、掉速点、基准场、按坡度拆
     console.log('  ' + lj(name.slice(0, 22), 24) + ' ' + devs.length + ' 格有速度，最快的一格 ' + Math.pow(2, devs[devs.length - 1]).toFixed(2) + ' 倍、最慢的一格 ' + Math.pow(2, devs[0]).toFixed(2) + ' 倍，全程爬升 ' + dr.toFixed(0) + ' m');
   });
 
+  // 13. 图版：赛道条外面的标注、时间都花在哪
+  console.log('13. 图版的标注、时间花在哪');
+  ref.files.forEach(function (name) {
+    var tr = tracks[name], hl = TR.highlights(tr, { fadeAt: 0.6 }), km = tr.stats.dist / 1000, k, bad = 0;
+    for (k = 0; k < hl.length; k++) {
+      var h = hl[k];
+      if (k && h.prio < hl[k - 1].prio) bad++;
+      if (!(h.km >= 0 && h.km <= km + 1e-9 && h.km0 <= h.km + 1e-9 && h.km1 >= h.km - 1e-9)) bad++;
+      if (!h.term || !h.value) bad++;
+    }
+    ok(bad === 0 && hl.length >= 5, name + ': ' + hl.length + ' 条标注按要紧程度排好，落点都在路线上');
+    function find(key) { for (var q = 0; q < hl.length; q++) if (hl[q].key === key) return hl[q]; return null; }
+    var sp = TR.splits(tr).filter(function (r) { return r.d >= 0.5; }), slow = sp[0];
+    sp.forEach(function (r) { if (r.pace > slow.pace) slow = r; });
+    var hs = find('slow');
+    ok(hs && near(hs.km1, slow.endKm, 1e-9) && hs.value.indexOf(TR.fmtPace(slow.pace)) > 0, name + ': 「最慢的一公里」就是分段表里配速最慢的那一段（' + (hs ? hs.value : '没有') + '）');
+    var sl = TR.stops(tr), mx = null;
+    sl.forEach(function (s) { if (!mx || s.dur > mx.dur) mx = s; });
+    var hp = find('stop');
+    ok(mx && mx.dur >= 120 ? (hp && near(hp.km, mx.km, 1e-9)) : !hp, name + ': 「停得最久」落在最长的那次停留上（' + (hp ? hp.value : '没有') + '）');
+    var top = 0;
+    for (k = 1; k < tr.n; k++) if (tr.smooth[k] > tr.smooth[top]) top = k;
+    var ht = find('top');
+    ok(ht && near(ht.km, tr.cum[top] / 1000, 1e-9) && ht.value === Math.round(tr.smooth[top]) + ' m', name + ': 「最高点」在第 ' + (ht ? ht.km.toFixed(1) : '?') + ' 公里，' + (ht ? ht.value : ''));
+    var bs = TR.bigSlopes(tr), up = null;
+    bs.forEach(function (s) { if (s.up && (!up || s.de > up.de)) up = s; });
+    var hc = find('climb');
+    ok(up ? (hc && near(hc.km0, up.km0, 1e-9) && near(hc.km1, up.km1, 1e-9) && hc.value.indexOf('+' + Math.round(up.de) + ' m') === 0) : !hc, name + ': 「最大的爬坡」就是大坡表里升得最多的那个（' + (hc ? hc.value : '没有') + '）');
+    var hf = find('fade');
+    ok(hf && near(hf.km, 0.6 * km, 1e-9), name + ': 掉速点按给定的进度标在第 ' + (hf ? hf.km.toFixed(1) : '?') + ' 公里');
+    ok(!TR.highlights(tr, {}).some(function (x) { return x.key === 'fade'; }), name + ': 没有掉速点时不标');
+
+    var ts = TR.timeShares(tr), sum = 0, fs = 0;
+    ts.forEach(function (x) { sum += x.t; fs += x.frac; });
+    ok(ts.length === 4 && ts.map(function (x) { return x.key; }).join() === 'up,flat,down,stop' && near(sum, tr.stats.elapsed, 1e-6) && near(fs, 1, 1e-9) &&
+      Math.abs(ts[3].t - (tr.stats.elapsed - tr.stats.moving)) <= 0.02 * tr.stats.elapsed,
+      name + ': 上坡 / 平路 / 下坡 / 停留 = ' + ts.map(function (x) { return (x.frac * 100).toFixed(0) + '%'; }).join(' / ') + '，加起来正好是总耗时');
+  });
+  var noTime = { n: 3, hasTime: false, hasEle: false, cum: [0, 100, 200], stats: { elapsed: null } };
+  ok(TR.timeShares(noTime) === null && TR.highlights(noTime).length === 0, '没有时间、没有海拔的轨迹：没有标注，也分不出时间');
+
 })();
 
 console.log('\n' + (fails ? fails + ' 项不一致' : '全部一致') + '（共 ' + checks + ' 项检查）');
